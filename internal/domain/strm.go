@@ -72,8 +72,8 @@ type StrmTask struct {
 	LastScanStatus  string
 	InitialScanDone bool `gorm:"not null;default:false"`
 
-	CreatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	UpdatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedAt time.Time `gorm:"type:datetime;not null;default:CURRENT_TIMESTAMP"`
+	UpdatedAt time.Time `gorm:"type:datetime;not null;default:CURRENT_TIMESTAMP"`
 }
 
 // StrmBranch 是分支检查配置。
@@ -90,8 +90,8 @@ type StrmBranch struct {
 	BranchType    string
 	Status        string
 	Source        string
-	CreatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
-	UpdatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
+	CreatedAt     time.Time `gorm:"type:datetime;default:CURRENT_TIMESTAMP"`
+	UpdatedAt     time.Time `gorm:"type:datetime;default:CURRENT_TIMESTAMP"`
 }
 
 // StrmScanPatch 是单次扫描执行后要回写的统计信息。

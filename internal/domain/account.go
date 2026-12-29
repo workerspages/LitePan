@@ -11,8 +11,8 @@ type Account struct {
 	IsActive   bool
 	IsDefault  bool
 	SortOrder  int
-	CreatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	UpdatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedAt  time.Time `gorm:"type:datetime;not null;default:CURRENT_TIMESTAMP"`
+	UpdatedAt  time.Time `gorm:"type:datetime;not null;default:CURRENT_TIMESTAMP"`
 }
 
 // AuthStatus 是认证状态机的状态枚举。

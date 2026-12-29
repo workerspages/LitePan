@@ -34,8 +34,8 @@ type CacheRetentionTask struct {
 	TimeStart            string
 	TimeEnd              string
 	IgnoreLargeScopeWarn bool
-	CreatedAt            time.Time `gorm:"default:CURRENT_TIMESTAMP"`
-	UpdatedAt            time.Time `gorm:"default:CURRENT_TIMESTAMP"`
+	CreatedAt            time.Time `gorm:"type:datetime;default:CURRENT_TIMESTAMP"`
+	UpdatedAt            time.Time `gorm:"type:datetime;default:CURRENT_TIMESTAMP"`
 }
 
 type CacheRetentionTaskRepository interface {

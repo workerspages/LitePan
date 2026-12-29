@@ -18,7 +18,7 @@ type Notification struct {
 	AccountID int64     `gorm:"not null;default:0"`
 	RefID     int64     `gorm:"not null;default:0"`
 	IsRead    bool      `gorm:"not null;default:false"`
-	CreatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	CreatedAt time.Time `gorm:"type:datetime;not null;default:CURRENT_TIMESTAMP"`
 }
 
 func (Notification) TableName() string {
