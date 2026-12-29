@@ -15,7 +15,6 @@ import (
 	"litepan/internal/logx"
 	"litepan/internal/plugin"
 	"litepan/internal/settings"
-	"litepan/pkg/secretkey"
 )
 
 type coreBundle struct {
@@ -65,7 +64,7 @@ func wireCore(ctx context.Context, cfg config.Config, logs *logx.Manager, st *st
 		return nil, fmt.Errorf("init cache persistence: %w", err)
 	}
 
-	secret, err := secretkey.LoadOrCreate(cfg.DataDir)
+	secret, err := loadSecret(ctx, cfg, st.store)
 	if err != nil {
 		return nil, fmt.Errorf("load secret key: %w", err)
 	}
