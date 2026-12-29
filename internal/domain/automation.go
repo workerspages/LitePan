@@ -63,7 +63,7 @@ type AutomationRun struct {
 	Result        json.RawMessage `gorm:"column:result_json;type:text"`
 	StartedAt     time.Time
 	FinishedAt    time.Time
-	CreatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
+	CreatedAt     time.Time `gorm:"type:datetime;default:CURRENT_TIMESTAMP"`
 }
 
 type AutomationRuleRepository interface {
