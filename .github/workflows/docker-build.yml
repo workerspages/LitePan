@@ -3,7 +3,7 @@ name: Build and Push Docker Image
 on:
   push:
     branches:
-      - litepan-openlist
+      - all-in-one
     tags:
       - 'v*.*.*'
   workflow_dispatch:
@@ -80,4 +80,4 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            OPENLIST_VERSION=${{ inputs.openlist_version || 'latest' }}
+            BRIDGE_VERSION=${{ inputs.bridge_version || 'latest' }}
