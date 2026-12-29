@@ -27,6 +27,7 @@ type DB struct {
 type Options struct {
 	Driver string // "sqlite" 或 "mysql"
 	DSN    string // 数据库连接串
+	Path   string // SQLite 文件路径（上游调用方式，与 DSN 二选一）
 	Memory bool   // true 时使用共享缓存内存库，供测试使用（仅对 sqlite 有效）
 }
 
@@ -34,6 +35,9 @@ var memSeq atomic.Int64
 
 // Open 按 Options 建立连接并完成连通性检查。
 func Open(ctx context.Context, opts Options) (*DB, error) {
+	if opts.DSN == "" {
+		opts.DSN = opts.Path
+	}
 	if opts.Driver == "" {
 		opts.Driver = "sqlite"
 	}
@@ -109,6 +113,7 @@ func (db *DB) Close() error {
 
 var onConflictRegex = regexp.MustCompile(`(?i)ON CONFLICT\([^)]+\)\s+DO UPDATE SET`)
 var excludedRegex = regexp.MustCompile(`(?i)excluded\.([a-zA-Z0-9_]+)`)
+var insertValuesRegex = regexp.MustCompile(`(?is)(INSERT\s+INTO\s+[^()]+\([^)]*\)\s*VALUES\s*\([^)]*\))\s+ON DUPLICATE KEY UPDATE`)
 
 // mysqlReservedIdent 匹配用作列名的 MySQL 保留字（key、recursive 等在 SQLite 下合法）。
 // 保持小写敏感：必须在 onConflictRegex 改写前执行，避免误伤改写后产生的
@@ -119,7 +124,10 @@ func adjustQuery(dialectorName, query string) string {
 	if dialectorName == "mysql" {
 		query = mysqlReservedIdent.ReplaceAllString(query, "`$1`")
 		query = onConflictRegex.ReplaceAllString(query, "ON DUPLICATE KEY UPDATE")
-		query = excludedRegex.ReplaceAllString(query, "VALUES($1)")
+		if strings.Contains(strings.ToUpper(query), "ON DUPLICATE KEY UPDATE") {
+			query = insertValuesRegex.ReplaceAllString(query, "$1 AS new_row ON DUPLICATE KEY UPDATE")
+			query = excludedRegex.ReplaceAllString(query, "new_row.$1")
+		}
 	}
 	return query
 }

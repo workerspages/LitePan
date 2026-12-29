@@ -63,16 +63,17 @@ type StrmTask struct {
 	PausedReason string
 	ErrorMessage string
 
-	ScannedCount   int64
-	GeneratedCount int64
-	UpdatedCount   int64
-	RemovedCount   int64
+	ScannedCount   int64 `gorm:"not null;default:0"`
+	GeneratedCount int64 `gorm:"not null;default:0"`
+	UpdatedCount   int64 `gorm:"not null;default:0"`
+	RemovedCount   int64 `gorm:"not null;default:0"`
 
-	LastScan       time.Time
-	LastScanStatus string
+	LastScan        time.Time
+	LastScanStatus  string
+	InitialScanDone bool `gorm:"not null;default:false"`
 
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	CreatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
 }
 
 // StrmBranch 是分支检查配置。
@@ -89,21 +90,22 @@ type StrmBranch struct {
 	BranchType    string
 	Status        string
 	Source        string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	CreatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
+	UpdatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
 }
 
 // StrmScanPatch 是单次扫描执行后要回写的统计信息。
 type StrmScanPatch struct {
-	Status         string
-	PausedReason   string
-	ErrorMessage   string
-	ScannedCount   int64
-	GeneratedCount int64
-	UpdatedCount   int64
-	RemovedCount   int64
-	LastScan       time.Time
-	LastScanStatus string
+	Status          string
+	PausedReason    string
+	ErrorMessage    string
+	ScannedCount    int64
+	GeneratedCount  int64
+	UpdatedCount    int64
+	RemovedCount    int64
+	LastScan        time.Time
+	LastScanStatus  string
+	InitialScanDone bool // 只标记完成
 }
 
 // StrmTaskRepository 定义 STRM 任务持久化端口。

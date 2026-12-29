@@ -11,8 +11,8 @@ type Account struct {
 	IsActive   bool
 	IsDefault  bool
 	SortOrder  int
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	CreatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
 }
 
 // AuthStatus 是认证状态机的状态枚举。
@@ -29,9 +29,10 @@ const (
 type AuthFailureKind string
 
 const (
-	AuthFailureNetwork  AuthFailureKind = "network"
-	AuthFailureAuth     AuthFailureKind = "auth"
-	AuthFailureUpstream AuthFailureKind = "upstream"
+	AuthFailureNetwork              AuthFailureKind = "network"
+	AuthFailureAuth                 AuthFailureKind = "auth"
+	AuthFailureUpstream             AuthFailureKind = "upstream"
+	AuthFailureRefreshTokenRejected AuthFailureKind = "refresh_token_rejected"
 )
 
 // AuthState 是账号的认证运行态，独立于静态配置存储。
@@ -43,13 +44,18 @@ type AuthState struct {
 	TokenExpires    time.Time
 	Cookie          string
 	CookieExpires   time.Time
-	ActiveAttempts  int
-	PassiveAttempts int
+	ActiveAttempts  int `gorm:"not null;default:0"`
+	PassiveAttempts int `gorm:"not null;default:0"`
+	DeniedAttempts  int `gorm:"not null;default:0"`
 	LastError       string
 	LastFailureKind AuthFailureKind
 	NextRetryAt     time.Time
 	LastRefreshAt   time.Time
 	LastNotifiedAt  time.Time
+}
+
+func (st *AuthState) RequiresNewRefreshToken() bool {
+	return st.Status == AuthTokenExpired && st.LastFailureKind == AuthFailureRefreshTokenRejected
 }
 
 // AuthCredentials 是注入驱动或在刷新后回写的运行凭证。

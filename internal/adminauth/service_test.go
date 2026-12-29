@@ -3,6 +3,7 @@ package adminauth
 import (
 	"context"
 	"encoding/base32"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -110,7 +111,10 @@ func TestAdminRequestsReuseConfigSnapshot(t *testing.T) {
 func TestDefaultAdminPasswordIsInitializedAsHashAndMustChange(t *testing.T) {
 	svc, configs, ctx := newBareTestAuth(t)
 
-	username, storedPassword := svc.adminCredentials(ctx)
+	username, storedPassword, err := svc.adminCredentials(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if username != defaultAdminUsername {
 		t.Fatalf("username = %q, want %q", username, defaultAdminUsername)
 	}
@@ -128,12 +132,56 @@ func TestDefaultAdminPasswordIsInitializedAsHashAndMustChange(t *testing.T) {
 		t.Fatalf("persisted password = %q, ok=%v, want stored hash %q", persisted, ok, storedPassword)
 	}
 
-	state := svc.credentialState(ctx)
+	state, err := svc.credentialState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !state.MustChangePassword {
 		t.Fatal("default admin should still require password change")
 	}
 	if state.PasswordChangeReason != "default_credentials" {
 		t.Fatalf("reason = %q, want default_credentials", state.PasswordChangeReason)
+	}
+}
+
+type unavailableConfigRepo struct {
+	domain.ConfigRepository
+	readErr, writeErr error
+	writes            int
+}
+
+func (r *unavailableConfigRepo) All(context.Context) (map[string]string, error) {
+	return map[string]string{}, r.readErr
+}
+
+func (r *unavailableConfigRepo) Set(context.Context, string, string) error {
+	r.writes++
+	return r.writeErr
+}
+
+func TestCredentialStorageFailureStopsLogin(t *testing.T) {
+	failure := errors.New("配置库不可用")
+	for _, tc := range []struct {
+		name       string
+		repo       *unavailableConfigRepo
+		wantWrites int
+	}{
+		{"读取失败", &unavailableConfigRepo{readErr: failure}, 0},
+		{"首次初始化写入失败", &unavailableConfigRepo{writeErr: failure}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := New(tc.repo, []byte("test-secret-key-min-16b"), nil)
+			r := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+			w := httptest.NewRecorder()
+			result, err := svc.Login(t.Context(), r, w, defaultAdminUsername, defaultAdminPassword, false, "", "")
+			ae, ok := domain.AsAppError(err)
+			if result != nil || !ok || ae.Code != domain.CodeInternal || !errors.Is(err, failure) {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if got := tc.repo.writes; got != tc.wantWrites || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("writes=%d，want=%d，不能签发会话", got, tc.wantWrites)
+			}
+		})
 	}
 }
 
@@ -321,7 +369,7 @@ func TestUpdateCredentialsPreservesSessionCreatedAt(t *testing.T) {
 	timeout := 0.5
 	updateRec := httptest.NewRecorder()
 	if err := svc.UpdateCredentials(ctx, updateReq, updateRec, UpdateCredentialsRequest{
-		AdminUsername:  "admin",
+		AdminUsername:  stringPointerForTest("admin"),
 		SessionTimeout: &timeout,
 	}, sess); err != nil {
 		t.Fatalf("update credentials: %v", err)
@@ -361,7 +409,7 @@ func TestUpdateCredentialsClearsMustChangePassword(t *testing.T) {
 	}
 	updateRec := httptest.NewRecorder()
 	if err := svc.UpdateCredentials(ctx, updateReq, updateRec, UpdateCredentialsRequest{
-		AdminUsername: "admin",
+		AdminUsername: stringPointerForTest("admin"),
 		AdminPassword: "new-secret",
 	}, sess); err != nil {
 		t.Fatalf("update credentials: %v", err)
@@ -395,7 +443,7 @@ func TestUpdateCredentialsValidationFailureDoesNotPersistAnySetting(t *testing.T
 		httptest.NewRequest(http.MethodPost, "/api/admin/update-credentials", nil),
 		httptest.NewRecorder(),
 		UpdateCredentialsRequest{
-			AdminUsername:         "changed_admin",
+			AdminUsername:         stringPointerForTest("changed_admin"),
 			PublicIndexEnabled:    &publicIndexEnabled,
 			UploadTaskConcurrency: &invalidConcurrency,
 		},
@@ -418,6 +466,26 @@ func TestUpdateCredentialsValidationFailureDoesNotPersistAnySetting(t *testing.T
 	}
 	if !ok || publicIndex != "true" {
 		t.Fatalf("public index changed after rejected update: got %q, ok=%v", publicIndex, ok)
+	}
+}
+
+func TestPrepareCredentialUpdatesWithoutUsernamePreservesAdminUsername(t *testing.T) {
+	svc, configs, ctx := newTestAuth(t)
+	if err := configs.Set(ctx, KeyAdminSessionGeneration, "stable-generation"); err != nil {
+		t.Fatal(err)
+	}
+	compact := true
+	username, updates, err := svc.prepareCredentialUpdates(ctx, UpdateCredentialsRequest{CompactHomeEnabled: &compact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if username != "admin" {
+		t.Fatalf("未传用户名时应继续返回当前用户名，得到 %q", username)
+	}
+	for _, update := range updates {
+		if update.key == KeyAdminUsername || update.key == KeyAdminSessionGeneration {
+			t.Fatalf("首页设置保存不应重写用户名或会话版本：%+v", update)
+		}
 	}
 }
 
@@ -471,5 +539,27 @@ func TestTemporaryPasswordCannotUseBootstrapRestoreEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/backups/import", nil)
 	if err := svc.EnsureAdminAccess(ctx, req, sess); err == nil {
 		t.Fatal("temporary password session must not use bootstrap restore endpoints")
+	}
+}
+
+func stringPointerForTest(value string) *string {
+	return &value
+}
+
+func TestInvalidateConfigCacheLoadsExternalSetting(t *testing.T) {
+	svc, configs, ctx := newBareTestAuth(t)
+	if _, err := svc.SystemConfig(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := configs.Set(ctx, domain.SettingOAuthServerURL, "https://settings.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	svc.InvalidateConfigCache()
+	cfg, err := svc.SystemConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OAuthServerURL != "https://settings.example.test" {
+		t.Fatalf("失效后应读到新设置，得到 %q", cfg.OAuthServerURL)
 	}
 }

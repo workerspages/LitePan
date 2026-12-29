@@ -3,7 +3,10 @@ package openlist
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -53,10 +56,7 @@ func (d *Driver) Init(ctx context.Context) error {
 	if d.add.Address == "" {
 		return domain.Errorf(domain.CodeValidation, "OpenList 服务地址不能为空")
 	}
-	// 兼容只填 host:port 的情况（如 127.0.0.1:5244），自动补 http://
-	if !strings.Contains(d.add.Address, "://") {
-		d.add.Address = "http://" + d.add.Address
-	}
+	d.add.Address = normalizeAddress(d.add.Address)
 	d.ensureClient()
 	d.mu.Lock()
 	if d.token == "" {
@@ -228,3 +228,32 @@ var (
 	_ driver.RequestIntervalConsumer  = (*Driver)(nil)
 	_ driver.ConnectionErrorExplainer = (*Driver)(nil)
 )
+
+// normalizeAddress 兼容只填 host:port（如 127.0.0.1:5244）；
+// 一体化镜像中 sidecar 挂在 /OpenList 子路径下，本机地址未带路径时自动补上，
+// 已有账号无需改配置。外部 OpenList 地址不受影响。
+func normalizeAddress(address string) string {
+	address = strings.TrimSpace(address)
+	if !strings.Contains(address, "://") {
+		address = "http://" + address
+	}
+	basePath := strings.TrimSpace(os.Getenv("LITEPAN_OPENLIST_BASE_PATH"))
+	if basePath == "" {
+		return address
+	}
+	if !strings.HasPrefix(basePath, "/") {
+		basePath = "/" + basePath
+	}
+	basePath = strings.TrimRight(basePath, "/")
+	u, err := url.Parse(address)
+	if err != nil || (u.Path != "" && u.Path != "/") {
+		return address
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return address
+	}
+	u.Path = basePath
+	return u.String()
+}

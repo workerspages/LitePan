@@ -1,10 +1,11 @@
 #!/bin/sh
 # LitePan + 存储桥接 sidecar 一体化启动脚本（单容器、零 Volume 部署）
 #
-# 正常模式：桥接服务跑在 127.0.0.1:$OPENLIST_PORT（默认 5244），仅供本机
-#   LitePan 连接，不对外暴露。LitePan 通过自带的 OpenList 驱动使用它。
-# SETUP 模式（OPENLIST_SETUP_MODE=true）：只启动桥接服务，监听 0.0.0.0:$PORT，
-#   通过 Railway 公网地址打开管理界面添加网盘。配完后改回 false 重部署。
+# 正常模式：桥接服务跑在 127.0.0.1:$OPENLIST_PORT（默认 5244）的 /OpenList
+#   子路径下；LitePan 占公网根路径，并把 /OpenList 常驻反向代理到 sidecar，
+#   无需再来回切换变量。LitePan 驱动连本机地址时自动补 /OpenList。
+# SETUP 模式（OPENLIST_SETUP_MODE=true）：仅作救援兼容，只启动桥接服务并
+#   监听 0.0.0.0:$PORT 根路径；日常配置直接用公网 /OpenList 即可。
 set -eu
 
 OL_BIN=/app/lp-bridge
@@ -42,14 +43,17 @@ SETUP_MODE="${OPENLIST_SETUP_MODE:-false}"
 if [ "$SETUP_MODE" = "true" ]; then
   LISTEN_ADDR="0.0.0.0"
   LISTEN_PORT="${PORT:-8080}"
+  SITE_URL=""
 else
   LISTEN_ADDR="127.0.0.1"
   LISTEN_PORT="$OL_PORT"
+  SITE_URL="http://127.0.0.1:$OL_PORT/OpenList"
 fi
 
-# 每次启动重写 config.json，保证配置始终生效
+# 每次启动重写 config.json，保证配置始终生效；site_url 的路径决定子路径挂载
 cat > "$OL_DATA/config.json" <<EOF
 {
+  "site_url": "$SITE_URL",
   "scheme": {
     "address": "$LISTEN_ADDR",
     "http_port": $LISTEN_PORT
@@ -57,8 +61,10 @@ cat > "$OL_DATA/config.json" <<EOF
 }
 EOF
 
-# 管理员密码每次启动同步为环境变量值（务必修改默认值）
-if ! "$OL_BIN" --data "$OL_DATA" --log-std admin set "${OPENLIST_ADMIN_PASSWORD:-openlist}" >/dev/null 2>&1; then
+# 管理员密码：首次启动靠环境变量直接创建 admin（v4.2.7+，避免公开安装向导），
+# 已有数据库则每次启动同步为环境变量值（务必修改默认值）
+export OPENLIST_ADMIN_PASSWORD="${OPENLIST_ADMIN_PASSWORD:-openlist}"
+if ! "$OL_BIN" --data "$OL_DATA" --log-std admin set "$OPENLIST_ADMIN_PASSWORD" >/dev/null 2>&1; then
   echo "[start.sh] WARN: 桥接服务管理员密码设置失败，详见 /app/data/log/lp-bridge.log"
 fi
 
@@ -70,9 +76,14 @@ if [ "$SETUP_MODE" = "true" ]; then
 fi
 
 if [ "${OPENLIST_ENABLED:-true}" != "true" ]; then
-  echo "[start.sh] OPENLIST_ENABLED=false，跳过桥接服务，直接启动 LitePan"
+  echo "[start.sh] OPENLIST_ENABLED=false，跳过桥接服务，直接启动 LitePan（/OpenList 返回 503）"
+  export LITEPAN_OPENLIST_PROXY_TARGET=""
+  export LITEPAN_OPENLIST_BASE_PATH=""
   exec /app/litepan
 fi
+
+export LITEPAN_OPENLIST_PROXY_TARGET="http://127.0.0.1:$OL_PORT"
+export LITEPAN_OPENLIST_BASE_PATH="/OpenList"
 
 "$OL_BIN" --data "$OL_DATA" --log-std server >> /app/data/log/lp-bridge.log 2>&1 &
 echo "[start.sh] 等待桥接服务就绪（127.0.0.1:$OL_PORT）…"
@@ -80,7 +91,7 @@ echo "[start.sh] 等待桥接服务就绪（127.0.0.1:$OL_PORT）…"
 # 等待端口就绪（最多 60 秒）；超时则把日志尾部打到 stdout，方便在 Railway 日志里直接看到真实错误
 OK=0
 for i in $(seq 1 60); do
-  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$OL_PORT/"; then
+  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$OL_PORT/OpenList/"; then
     OK=1
     break
   fi
@@ -88,7 +99,7 @@ for i in $(seq 1 60); do
 done
 
 if [ "$OK" = "1" ]; then
-  echo "[start.sh] 桥接服务 sidecar 就绪（127.0.0.1:$OL_PORT，仅本机）"
+  echo "[start.sh] 桥接服务 sidecar 就绪（127.0.0.1:$OL_PORT/OpenList，公网经 LitePan 的 /OpenList 访问）"
 else
   echo "[start.sh] ERROR: 桥接服务 60 秒内未就绪，以下是它的日志尾部："
   tail -n 60 /app/data/log/lp-bridge.log || true

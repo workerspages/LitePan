@@ -2,6 +2,7 @@ package strm
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"litepan/internal/domain"
 	"litepan/internal/playback"
 )
 
@@ -31,11 +34,12 @@ type metadataResolver interface {
 }
 
 type metadataSyncer struct {
-	playback   metadataResolver
-	failures   *FailureCollector
-	client     *http.Client
-	onProgress ScanProgressReporter
-	resolveMu  sync.Mutex
+	playback     metadataResolver
+	failures     *FailureCollector
+	client       *http.Client
+	onProgress   ScanProgressReporter
+	recordChange scanChangeRecorder
+	resolveMu    sync.Mutex
 }
 
 type metadataItem struct {
@@ -96,7 +100,7 @@ func (m *metadataSyncer) syncFiles(ctx context.Context, accountID int64, root st
 		if err := ctx.Err(); err != nil {
 			return createdCount(), err
 		}
-		migrated, err := migrateLegacyMetadata(root, item)
+		migrated, err := migrateLegacyMetadata(root, item, m.recordChange)
 		if err != nil {
 			m.recordFailure(item.relPath, err.Error())
 			finish(item, false)
@@ -144,6 +148,9 @@ func (m *metadataSyncer) syncFiles(ctx context.Context, accountID int64, root st
 						m.recordFailure(item.relPath, writeErr.Error())
 						finish(item, false)
 						continue
+					}
+					if written {
+						m.recordChange.add(domain.StrmRunCreated, "metadata", item.relPath, "从网盘同步")
 					}
 					finish(item, written)
 				}
@@ -198,7 +205,7 @@ func pendingMetadataItems(root string, items []metadataItem, failures *FailureCo
 	return out
 }
 
-func migrateLegacyMetadata(root string, item metadataItem) (bool, error) {
+func migrateLegacyMetadata(root string, item metadataItem, record scanChangeRecorder) (bool, error) {
 	if item.legacyRelPath == "" {
 		return false, nil
 	}
@@ -213,14 +220,19 @@ func migrateLegacyMetadata(root string, item metadataItem) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return false, err
 	}
-	if err := os.Link(legacy, dest); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, nil
-		}
+	created, err := publishMetadata(legacy, dest, os.Link)
+	if err != nil || !created {
 		return false, err
 	}
 	if err := os.Remove(legacy); err != nil {
+		record.add(domain.StrmRunCreated, "metadata", item.relPath, "已创建新文件，旧文件未能移除")
 		return false, err
+	}
+	if record != nil {
+		record(domain.StrmRunEntry{
+			Action: domain.StrmRunUpdated, Kind: "metadata", Path: filepath.ToSlash(item.relPath),
+			PreviousPath: filepath.ToSlash(item.legacyRelPath), Reason: "迁移 ISO 元数据文件名",
+		})
 	}
 	return true, nil
 }
@@ -234,16 +246,12 @@ func writeMetadataFile(root, relPath string, body []byte) (bool, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp-*")
+	tmpPath := filepath.Join(dir, ".metadata-"+rand.Text()+".tmp")
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return false, err
 	}
-	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return false, err
-	}
 	if _, err := tmp.Write(body); err != nil {
 		_ = tmp.Close()
 		return false, err
@@ -251,13 +259,56 @@ func writeMetadataFile(root, relPath string, body []byte) (bool, error) {
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err := os.Link(tmpPath, dest); err == nil {
+	return publishMetadata(tmpPath, dest, os.Link)
+}
+
+// 优先硬链接。exFAT 等不支持时独占创建，避免覆盖并发写入的文件。
+func publishMetadata(src, dest string, link func(string, string) error) (bool, error) {
+	err := link(src, dest)
+	if err == nil {
 		return true, nil
-	} else if errors.Is(err, fs.ErrExist) {
+	}
+	if errors.Is(err, fs.ErrExist) {
 		return false, nil
-	} else {
+	}
+	if !errors.Is(err, syscall.EPERM) && !errors.Is(err, errors.ErrUnsupported) {
 		return false, err
 	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("无法复制非常规元数据文件 %s", src)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	return copyMetadataExclusive(dest, in, info)
+}
+
+func copyMetadataExclusive(dest string, in io.Reader, info fs.FileInfo) (bool, error) {
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && n != info.Size() {
+		err = fmt.Errorf("复制期间元数据文件大小发生变化")
+	}
+	if err != nil {
+		_ = os.Remove(dest)
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *metadataSyncer) downloadResolvedWithRetry(
@@ -285,7 +336,7 @@ func (m *metadataSyncer) downloadResolvedWithRetry(
 		if size <= 0 && res.Link.Size > 0 {
 			size = res.Link.Size
 		}
-		if localPath := strings.TrimSpace(res.Link.LocalPath); localPath != "" {
+		if localPath := res.Link.LocalPath; strings.TrimSpace(localPath) != "" {
 			body, err := readMetadataLocalFile(ctx, localPath, size)
 			if err != nil {
 				return nil, fmt.Errorf("读取本地元数据失败: %w", err)
@@ -465,31 +516,35 @@ func newMetadataItem(fileID, fileName, outputFolder string, relDirs []string) me
 	}
 }
 
-func alignMetadataItems(outputFolder string, media []mediaCandidate, items []metadataItem, isoFilenameEnabled bool) []metadataItem {
+func alignMetadataItems(outputFolder string, media []mediaCandidate, items []metadataItem, isoFilenameEnabled bool, subdirs map[string]struct{}) []metadataItem {
 	if len(items) == 0 || !isoFilenameEnabled {
 		return items
 	}
-	isoStems := make(map[string][]string)
+	isoNamesByDir := make(map[string][]string)
 	for _, item := range media {
 		if !isISOFileName(item.fileName) {
 			continue
 		}
 		key := dirKey(item.relDirs)
-		isoStems[key] = append(isoStems[key], MediaStem(item.fileName))
+		isoNamesByDir[key] = append(isoNamesByDir[key], item.fileName)
 	}
-	if len(isoStems) == 0 {
+	if len(isoNamesByDir) == 0 {
 		return items
 	}
 	out := make([]metadataItem, len(items))
-	for key := range isoStems {
-		sort.SliceStable(isoStems[key], func(i, j int) bool {
-			return len(isoStems[key][i]) > len(isoStems[key][j])
+	for key := range isoNamesByDir {
+		sort.SliceStable(isoNamesByDir[key], func(i, j int) bool {
+			return len(isoNamesByDir[key][i]) > len(isoNamesByDir[key][j])
 		})
 	}
 	for i, item := range items {
 		out[i] = item
-		for _, stem := range isoStems[dirKey(item.relDirs)] {
-			alignedName, changed := alignISOMetadataName(item.fileName, stem)
+		isoNames := isoNamesByDir[dirKey(item.relDirs)]
+		if len(isoNames) == 0 && isMetadataSubdirectory(item.relDirs, subdirs) {
+			isoNames = isoNamesByDir[dirKey(item.relDirs[:len(item.relDirs)-1])]
+		}
+		for _, isoName := range isoNames {
+			alignedName, changed := alignISOMetadataName(item.fileName, MediaStem(isoName), filepath.Ext(isoName))
 			if !changed {
 				continue
 			}
@@ -502,7 +557,7 @@ func alignMetadataItems(outputFolder string, media []mediaCandidate, items []met
 	return out
 }
 
-func alignISOMetadataName(name, stem string) (string, bool) {
+func alignISOMetadataName(name, stem, isoExtension string) (string, bool) {
 	if len(name) <= len(stem) || !strings.EqualFold(name[:len(stem)], stem) {
 		return name, false
 	}
@@ -512,7 +567,7 @@ func alignISOMetadataName(name, stem string) (string, bool) {
 		return name, false
 	}
 	if strings.HasPrefix(suffix, ".") {
-		return name[:len(stem)] + ".iso" + suffix, true
+		return stem + isoExtension + suffix, true
 	}
 	for _, prefix := range []string{
 		"-poster.", "-cover.", "-default.", "-movie.",
@@ -520,7 +575,7 @@ func alignISOMetadataName(name, stem string) (string, bool) {
 		"-clearlogo.", "-logo.", "-thumb.", "-landscape.",
 	} {
 		if strings.HasPrefix(lowerSuffix, prefix) {
-			return name[:len(stem)] + ".iso" + suffix, true
+			return stem + isoExtension + suffix, true
 		}
 	}
 	return name, false
