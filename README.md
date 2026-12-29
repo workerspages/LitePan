@@ -24,9 +24,8 @@
 > [!CAUTION]
 > 当前仓库是正在开发中的 **Go 版 LitePan**，首次发布可能问题较多，请谨慎测试。
 > Python 旧版已归档至 [LitePan-old](https://github.com/Ponphil/LitePan-old)。
->
-> 改完了，只动了 all-in-one 分支（推送 d64b1726），其它分支没碰：
 
+> 改完了，只动了 all-in-one 分支（推送 d64b1726），其它分支没碰：
 > 入口路径 /OpenList → /bridge，旧路径直接失效
 > 环境变量改用 LP_BRIDGE_*（旧 OPENLIST_* 仍兼容，不改也能跑）
 > 镜像标签、compose、README 全部换成 all-in-one / “桥接服务”
