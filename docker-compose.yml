@@ -1,6 +1,6 @@
 services:
   litepan:
-    image: ponphil/litepan:latest
+    image: ghcr.io/workerspages/litepan:litepan-openlist
     container_name: litepan
     restart: unless-stopped
     ports:
