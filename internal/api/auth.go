@@ -106,7 +106,12 @@ func (h *Handler) authResetPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) adminSystemConfig(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, h.adminAuth.SystemConfig(r.Context()))
+	cfg, err := h.adminAuth.SystemConfig(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, cfg)
 }
 
 func (h *Handler) adminUpdateCredentials(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +128,11 @@ func (h *Handler) adminUpdateCredentials(w http.ResponseWriter, r *http.Request)
 	if err := h.applyUploadConcurrencyHotReload(r.Context(), req.UploadTaskConcurrency); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if h.settings != nil {
+		if err := h.settings.Reload(r.Context()); err != nil && h.log != nil {
+			h.log.Warn("刷新设置缓存失败", "err", err)
+		}
 	}
 	writeOK(w, map[string]any{})
 }

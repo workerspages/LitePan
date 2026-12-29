@@ -2,7 +2,6 @@ package strm
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -21,6 +20,8 @@ type CurrentDirectoryResult struct {
 	MatchedTaskID      int64
 	Created            int64
 	Updated            int64
+	StrmGeneratedCount int64
+	StrmUpdatedCount   int64
 	SkippedExisting    int64
 	SkippedConflict    int64
 	SkippedPathTooLong int64
@@ -39,21 +40,18 @@ type CurrentDirectoryStatus struct {
 
 type currentDirWork struct {
 	task            *domain.StrmTask
-	parentID        string
 	relDirs         []string
-	outputFolder    string
 	root            string
 	scanCfg         ScanSettings
 	rules           scanRules
 	selected        []mediaCandidate
 	metadataItems   []metadataItem
-	remoteDirNames  map[string]struct{}
 	skippedConflict int64
 }
 
-func (s *Service) CheckCurrentDirectoryStatus(ctx context.Context, accountID int64, parentID, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (CurrentDirectoryStatus, error) {
+func (s *Service) CheckCurrentDirectoryStatus(ctx context.Context, accountID int64, _, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (CurrentDirectoryStatus, error) {
 	var status CurrentDirectoryStatus
-	work, err := s.prepareCurrentDirectoryWork(ctx, accountID, parentID, currentPath, currentDirs, items)
+	work, err := s.prepareCurrentDirectoryWork(ctx, accountID, currentPath, currentDirs, items)
 	if err != nil {
 		return status, err
 	}
@@ -66,45 +64,20 @@ func (s *Service) CheckCurrentDirectoryStatus(ctx context.Context, accountID int
 	if err != nil {
 		return status, err
 	}
-	baseURL := s.scanBaseURL()
+	writer := s.currentDirectoryWriter(work, token)
 	for _, item := range work.selected {
-		relPath := LocalRelPath(work.outputFolder, item.relDirs, item.fileName, work.scanCfg.ISOFilenameEnabled)
-		localAbs := filepath.Join(work.root, relPath)
-		if pathHasOversizedComponent(localAbs) {
-			continue
-		}
-		url := BuildPlayURL(baseURL, work.task.AccountID, item.fileID, item.fileName, token, s.SignatureEnabled(), s.secret)
-		if strmFilePending(work.root, relPath, url, work.task.ScanMode) {
+		plan, err := writer.plan(item)
+		if err == nil && plan.pending() {
 			status.PendingStrm++
 		}
 	}
-	if work.task.SyncMetadata {
-		filtered := filterMetadataItems(work.metadataItems, nil, nil, false)
-		plan, planErr := buildMetadataSyncPlan(ctx, metadataSyncRequest{
-			Root:         work.root,
-			OutputFolder: work.outputFolder,
-			Mode:         work.scanCfg.MetadataSyncMode,
-			Extensions:   work.rules.metadataExts,
-			MaxSizeBytes: work.rules.maxMetadataBytes,
-			RemoteItems:  filtered,
-			Directories: map[string]metadataDirectory{
-				dirKey(work.relDirs): {parentID: work.parentID, relDirs: work.relDirs},
-			},
-		})
-		if planErr != nil {
-			return status, planErr
-		}
-		status.PendingMetadata = int64(len(plan.downloads) + len(plan.uploads) + len(plan.deletes))
-	}
+	status.PendingMetadata = int64(len(pendingMetadataItems(work.root, work.metadataItems, nil)))
 	return status, nil
 }
 
-func (s *Service) GenerateCurrentDirectory(ctx context.Context, accountID int64, parentID, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (CurrentDirectoryResult, error) {
+func (s *Service) GenerateCurrentDirectory(ctx context.Context, accountID int64, _, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (CurrentDirectoryResult, error) {
 	var out CurrentDirectoryResult
-	if s == nil || s.repo == nil {
-		return out, domain.Errf(domain.CodeNotImplement)
-	}
-	work, err := s.prepareCurrentDirectoryWork(ctx, accountID, parentID, currentPath, currentDirs, items)
+	work, err := s.prepareCurrentDirectoryWork(ctx, accountID, currentPath, currentDirs, items)
 	if err != nil {
 		return out, err
 	}
@@ -115,7 +88,13 @@ func (s *Service) GenerateCurrentDirectory(ctx context.Context, accountID int64,
 	if !ok {
 		return out, domain.Errorf(domain.CodeValidation, "该任务正在运行或刮削元数据，请稍后再试")
 	}
-	defer releaseFiles()
+	var afterRelease func()
+	defer func() {
+		releaseFiles()
+		if afterRelease != nil {
+			afterRelease()
+		}
+	}()
 	out.MatchedTaskID = work.task.ID
 	out.MediaCount = int64(len(work.selected))
 	out.SkippedConflict = work.skippedConflict
@@ -124,86 +103,61 @@ func (s *Service) GenerateCurrentDirectory(ctx context.Context, accountID int64,
 	if err != nil {
 		return out, err
 	}
-	baseURL := s.scanBaseURL()
+	writer := s.currentDirectoryWriter(work, token)
 	ctx = driver.WithExtraAPIDelay(ctx, work.task.ApiInterval)
 
-	seen := make(map[string]struct{}, len(work.selected))
 	for _, item := range work.selected {
-		relPath := LocalRelPath(work.outputFolder, item.relDirs, item.fileName, work.scanCfg.ISOFilenameEnabled)
-		relSlash := filepath.ToSlash(relPath)
-		localAbs := filepath.Join(work.root, relPath)
-		if pathHasOversizedComponent(localAbs) {
+		plan, writeErr := writer.plan(item)
+		if plan.action == strmFileTooLong {
 			out.SkippedPathTooLong++
 			continue
 		}
-		seen[relSlash] = struct{}{}
-		if _, migrateErr := MigrateLegacyISOStrmFile(work.root, work.outputFolder, item.relDirs, item.fileName, item.fileID, work.scanCfg.ISOFilenameEnabled); migrateErr != nil {
-			if s.log != nil {
-				s.log.Warn("STRM 当前目录旧版 ISO 迁移失败", "path", relSlash, "err", migrateErr)
-			}
-			continue
+		action := plan.action
+		if writeErr == nil {
+			action, writeErr = writer.apply(plan)
 		}
-
-		if work.task.ScanMode == domain.StrmScanModeIncrementalMissing {
-			if _, statErr := os.Stat(filepath.Join(work.root, relPath)); statErr == nil {
-				out.SkippedExisting++
-				continue
-			}
-		}
-		url := BuildPlayURL(baseURL, work.task.AccountID, item.fileID, item.fileName, token, s.SignatureEnabled(), s.secret)
-		created, updated, writeErr := writeStrmFile(work.root, relPath, url, work.task.ScanMode)
 		if writeErr != nil {
+			relSlash := filepath.ToSlash(plan.relPath)
 			if s.log != nil {
 				s.log.Warn("STRM 当前目录写入失败", "path", relSlash, "err", writeErr)
 			}
-			continue
+			return out, domain.Errorf(domain.CodeInternal, "STRM 写入失败：%s", relSlash)
 		}
-		switch {
-		case created:
+		switch action {
+		case strmFileCreate:
 			out.Created++
-		case updated:
+			out.StrmGeneratedCount++
+		case strmFileUpdate:
 			out.Updated++
+			if plan.action == strmFileUpdate || plan.moveLegacy {
+				out.StrmUpdatedCount++
+			}
+		case strmFileConflict:
+			out.SkippedConflict++
 		default:
 			out.SkippedExisting++
 		}
 	}
 
-	if work.task.ScanMode == domain.StrmScanModeIncrementalUpdate || work.task.ScanMode == domain.StrmScanModeFullSync {
-		removed, cleanErr := cleanupCurrentDirectoryStrm(work.root, work.outputFolder, work.relDirs, seen, work.remoteDirNames)
-		if cleanErr != nil {
-			return out, cleanErr
-		}
-		out.Deleted = removed
+	// 页面列出的文件可能不完整，快捷生成仅补齐本地元数据，清理和回传留给正式扫描。
+	syncer := metadataSyncer{playback: s.playback}
+	out.MetadataCreated, err = syncer.syncFiles(ctx, accountID, work.root, work.metadataItems)
+	if err != nil {
+		return out, err
 	}
-
-	if work.task.SyncMetadata {
-		filtered := filterMetadataItems(work.metadataItems, nil, nil, false)
-		syncResult, syncErr := syncMetadata(ctx, metadataSyncRequest{
-			AccountID:    work.task.AccountID,
-			Root:         work.root,
-			OutputFolder: work.outputFolder,
-			Mode:         work.scanCfg.MetadataSyncMode,
-			Extensions:   work.rules.metadataExts,
-			MaxSizeBytes: work.rules.maxMetadataBytes,
-			RemoteItems:  filtered,
-			Directories: map[string]metadataDirectory{
-				dirKey(work.relDirs): {parentID: work.parentID, relDirs: work.relDirs},
-			},
-			Files:    s.files,
-			Playback: s.playback,
-		})
-		if syncErr != nil {
-			return out, syncErr
+	if out.Created > 0 || out.Updated > 0 {
+		// 发布事件前先让本次任务的文件锁释放，避免关联动作立即刮削触发任务时被拒绝。
+		afterRelease = func() {
+			s.publishStrmUpdated(work.task, ScanResult{
+				StrmGeneratedCount: out.StrmGeneratedCount,
+				StrmUpdatedCount:   out.StrmUpdatedCount,
+			}, domain.StrmRunManual)
 		}
-		out.MetadataCreated = syncResult.Downloaded
-		out.MetadataUploaded = syncResult.Uploaded
-		out.MetadataDeleted = syncResult.Deleted
 	}
-
 	return out, nil
 }
 
-func (s *Service) prepareCurrentDirectoryWork(ctx context.Context, accountID int64, parentID, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (*currentDirWork, error) {
+func (s *Service) prepareCurrentDirectoryWork(ctx context.Context, accountID int64, currentPath string, currentDirs []string, items []CurrentDirectoryEntry) (*currentDirWork, error) {
 	if s == nil || s.repo == nil {
 		return nil, domain.Errf(domain.CodeNotImplement)
 	}
@@ -215,47 +169,53 @@ func (s *Service) prepareCurrentDirectoryWork(ctx context.Context, accountID int
 	if task == nil {
 		return nil, nil
 	}
-	outputFolder := TaskRelDir(task.GroupDir, task.OutputFolder)
-	if outputFolder == "" {
-		outputFolder = task.Name
-	}
 	scanCfg := s.scanSettings()
 	rules := newScanRules(task, scanCfg)
-	rules.outputRelDir = outputFolder
-	candidates, metadataItems, remoteDirNames := classifyCurrentDirectoryEntries(items, relDirs, rules)
+	candidates, metadataItems := classifyCurrentDirectoryEntries(items, relDirs, rules)
 
 	selected, skippedConflict := selectConflictWinners(candidates, scanCfg.ConflictPolicy)
-	metadataItems = alignMetadataItems(outputFolder, selected, metadataItems, scanCfg.ISOFilenameEnabled)
+	if task.SyncMetadata && len(selected) > 0 && len(rules.metadataExts) > 0 && len(rules.metadataSubdirs) > 0 && s.files != nil {
+		ctx = driver.WithExtraAPIDelay(ctx, task.ApiInterval)
+		for _, item := range items {
+			childDirs := append(append([]string{}, relDirs...), item.Name)
+			if !item.IsDir || strings.TrimSpace(item.ID) == "" || !isMetadataSubdirectory(childDirs, rules.metadataSubdirs) || matchesKeywordRules(item.Name, rules.excludeDirs) {
+				continue
+			}
+			children, listErr := s.files.List(ctx, accountID, item.ID, false)
+			if listErr != nil {
+				return nil, listErr
+			}
+			for _, child := range children {
+				if child.IsDir || strings.TrimSpace(child.ID) == "" || matchesKeywordRules(child.Name, rules.excludeFiles) {
+					continue
+				}
+				classified := rules.classify(child.ID, child.Name, child.Size, childDirs)
+				if classified.hasMetadata {
+					metadataItems = append(metadataItems, classified.metadata)
+				}
+			}
+		}
+	}
+	metadataItems = alignMetadataItems(rules.outputRelDir, selected, metadataItems, scanCfg.ISOFilenameEnabled, rules.metadataSubdirs)
 
 	return &currentDirWork{
 		task:            task,
-		parentID:        parentID,
 		relDirs:         relDirs,
-		outputFolder:    outputFolder,
 		root:            s.strmDir,
 		scanCfg:         scanCfg,
 		rules:           rules,
 		selected:        selected,
-		metadataItems:   metadataItems,
-		remoteDirNames:  remoteDirNames,
+		metadataItems:   filterMetadataItems(metadataItems, nil, nil, false, nil),
 		skippedConflict: skippedConflict,
 	}, nil
 }
 
-func classifyCurrentDirectoryEntries(items []CurrentDirectoryEntry, relDirs []string, rules scanRules) ([]mediaCandidate, []metadataItem, map[string]struct{}) {
+func classifyCurrentDirectoryEntries(items []CurrentDirectoryEntry, relDirs []string, rules scanRules) ([]mediaCandidate, []metadataItem) {
 	var candidates []mediaCandidate
 	var metadataItems []metadataItem
-	remoteDirNames := make(map[string]struct{})
 	for _, item := range items {
 		name := strings.TrimSpace(item.Name)
-		if name == "" {
-			continue
-		}
-		if item.IsDir {
-			remoteDirNames[SafeName(name)] = struct{}{}
-			continue
-		}
-		if strings.TrimSpace(item.ID) == "" || matchesKeywordRules(name, rules.excludeFiles) {
+		if item.IsDir || name == "" || strings.TrimSpace(item.ID) == "" || matchesKeywordRules(name, rules.excludeFiles) {
 			continue
 		}
 		classified := rules.classify(item.ID, name, item.Size, relDirs)
@@ -265,24 +225,14 @@ func classifyCurrentDirectoryEntries(items []CurrentDirectoryEntry, relDirs []st
 			metadataItems = append(metadataItems, classified.metadata)
 		}
 	}
-	return candidates, metadataItems, remoteDirNames
+	return candidates, metadataItems
 }
 
-func strmFilePending(root, relPath, url, scanMode string) bool {
-	full := filepath.Join(root, relPath)
-	if pathHasOversizedComponent(full) {
-		return false
-	}
-	switch scanMode {
-	case domain.StrmScanModeIncrementalMissing:
-		_, err := os.Stat(full)
-		return os.IsNotExist(err)
-	default:
-		data, err := os.ReadFile(full)
-		if err != nil {
-			return true
-		}
-		return strings.TrimSpace(string(data)) != strings.TrimSpace(url)
+func (s *Service) currentDirectoryWriter(work *currentDirWork, token string) strmFileWriter {
+	return strmFileWriter{
+		root: work.root, outputDir: work.rules.outputRelDir, baseURL: s.scanBaseURL(), mode: work.task.ScanMode,
+		isoFilename: work.scanCfg.ISOFilenameEnabled, sign: s.SignatureEnabled(), migrateISO: true,
+		owners: scanOwnership{accountID: work.task.AccountID, parentID: work.task.ParentID, token: token, secret: s.secret, isRetiredToken: s.settings.IsRetiredStrmToken},
 	}
 }
 
@@ -311,12 +261,7 @@ func relativeDisplayDirs(taskPath, currentPath string) ([]string, bool) {
 	return strings.Split(rel, "/"), true
 }
 
-// matchTaskForCurrentDirectory 找到当前目录命中的任务，并算出它相对该任务根的目录段。
-//
-// 优先用前端传上来的「目录段数组」：显示路径是用 "/" 拼起来的字符串，目录名自带
-// 斜杠时（例：一个名为 abc/def/ghi 的目录）和三层目录长得一模一样，按字符串相减
-// 会把一个目录名拆成多层，本地就会建出多层目录、并在那个错目录里删文件。
-// 拿不到数组时才退回按显示路径相减（兼容旧前端）。
+// matchTaskForCurrentDirectory 优先使用目录段保留名称中的斜杠，旧客户端才按显示路径匹配。
 func matchTaskForCurrentDirectory(tasks []*domain.StrmTask, currentPath string, currentDirs []string) (*domain.StrmTask, []string) {
 	if len(currentDirs) > 0 {
 		return matchTaskForDirSegments(tasks, currentDirs)
@@ -367,53 +312,4 @@ func matchTaskForDisplayPath(tasks []*domain.StrmTask, currentPath string) (*dom
 		}
 	}
 	return best, bestRel
-}
-
-func cleanupCurrentDirectoryStrm(root, outputFolder string, relDirs []string, seen map[string]struct{}, remoteDirNames map[string]struct{}) (int64, error) {
-	currentLocalDir := localTaskDir(root, outputFolder, relDirs)
-	if pathHasOversizedComponent(currentLocalDir) {
-		return 0, nil
-	}
-	if _, err := os.Stat(currentLocalDir); err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, err
-	}
-	entries, err := os.ReadDir(currentLocalDir)
-	if err != nil {
-		return 0, err
-	}
-	var removed int64
-	for _, e := range entries {
-		if e.IsDir() {
-			if _, ok := remoteDirNames[SafeName(e.Name())]; ok {
-				continue
-			}
-			childPath := filepath.Join(currentLocalDir, e.Name())
-			n := countStrmFiles(childPath)
-			if err := os.RemoveAll(childPath); err != nil && !os.IsNotExist(err) {
-				return removed, err
-			}
-			removed += n
-			continue
-		}
-		if !strings.EqualFold(filepath.Ext(e.Name()), ".strm") {
-			continue
-		}
-		full := filepath.Join(currentLocalDir, e.Name())
-		rel, relErr := filepath.Rel(root, full)
-		if relErr != nil {
-			return removed, relErr
-		}
-		rel = filepath.ToSlash(rel)
-		if _, ok := seen[rel]; ok {
-			continue
-		}
-		if err := removeStaleStrmAndSameStemSidecars(full); err != nil {
-			return removed, err
-		}
-		removed++
-	}
-	return removed, nil
 }

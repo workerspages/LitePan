@@ -9,6 +9,7 @@ import (
 	"litepan/internal/apikey"
 	"litepan/internal/domain"
 	"litepan/internal/embyproxy"
+	"litepan/internal/eventbus"
 	filesvc "litepan/internal/file"
 	"litepan/internal/fnosproxy"
 	"litepan/internal/mediaorganize"
@@ -21,7 +22,7 @@ type Service struct {
 	runs       domain.AutomationRunRepository
 	apiKeys    *apikey.Service
 	strm       *strm.Service
-	strmScrape *strmscrape.Service
+	strmScrape strmScrapeRunner
 	organize   *mediaorganize.Service
 	emby       *embyproxy.Service
 	fnos       *fnosproxy.Service
@@ -30,8 +31,11 @@ type Service struct {
 
 	mu            sync.Mutex
 	started       bool
+	stopping      bool
 	appCtx        context.Context
+	stopApp       context.CancelFunc
 	runningRuleID int64
+	runDone       chan struct{}
 	runningStep   map[int64]map[string]any
 	pendingRuns   []queuedRun
 	pendingCount  map[int64]int
@@ -50,6 +54,12 @@ type Options struct {
 	Fnos       *fnosproxy.Service
 	Files      *filesvc.Service
 	Log        *slog.Logger
+}
+
+type strmScrapeRunner interface {
+	RunAsync(context.Context, strmscrape.RunRequest) error
+	GetProgress() strmscrape.Progress
+	Stop()
 }
 
 type RuleAction struct {
@@ -105,7 +115,7 @@ type ValidationResult struct {
 type ValidationIssue struct {
 	Level       string `json:"level"`
 	Message     string `json:"message"`
-	ActionIndex int    `json:"action_index,omitempty"`
+	ActionIndex int    `json:"action_index"`
 	ActionType  string `json:"action_type,omitempty"`
 }
 
@@ -118,6 +128,8 @@ type WebhookEvent struct {
 type queuedRun struct {
 	ruleID        int64
 	triggerSource string
+	organize      *eventbus.MediaOrganizeCompleted
+	strmUpdated   *eventbus.StrmUpdated
 }
 
 func New(opts Options) *Service {
@@ -125,12 +137,11 @@ func New(opts Options) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{
+	svc := &Service{
 		rules:        opts.Rules,
 		runs:         opts.Runs,
 		apiKeys:      opts.ApiKeys,
 		strm:         opts.Strm,
-		strmScrape:   opts.StrmScrape,
 		organize:     opts.Organize,
 		emby:         opts.Emby,
 		fnos:         opts.Fnos,
@@ -140,6 +151,10 @@ func New(opts Options) *Service {
 		pendingCount: make(map[int64]int),
 		startupReady: true,
 	}
+	if opts.StrmScrape != nil {
+		svc.strmScrape = opts.StrmScrape
+	}
+	return svc
 }
 
 // SetStartupGate 设置开机认证闸门；闸门放行前的自动触发只入队。
@@ -183,7 +198,7 @@ func (s *Service) ManagedStrmTaskIDs(ctx context.Context) (map[int64]struct{}, e
 			if action.Type != domain.AutomationActionStrm {
 				continue
 			}
-			taskID := int64(anyInt(action.Params["task_id"]))
+			taskID := parseStrmScanParams(action.Params).taskID
 			if taskID > 0 {
 				out[taskID] = struct{}{}
 			}
@@ -205,11 +220,13 @@ func (s *Service) IsStrmTaskManaged(ctx context.Context, taskID int64) (bool, er
 }
 
 func (s *Service) GetRule(ctx context.Context, id int64) (RuleView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	row, err := s.rules.Get(ctx, id)
 	if err != nil {
 		return RuleView{}, err
 	}
-	return s.toRuleView(row), nil
+	return s.toRuleViewLocked(row), nil
 }
 
 func (s *Service) CreateRule(ctx context.Context, in RuleInput) (RuleView, error) {
@@ -227,12 +244,9 @@ func (s *Service) CreateRule(ctx context.Context, in RuleInput) (RuleView, error
 		TriggerConfig:  mustJSON(norm.TriggerConfig),
 		Actions:        mustJSON(norm.Actions),
 		Status:         norm.Status,
-		NextRunAt:      computeNextRun(norm.TriggerType, norm.TriggerConfig, time.Now()),
+		NextRunAt:      nextRunAtForRule(norm.TriggerType, norm.TriggerConfig, norm.Status),
 		LastRunStatus:  "",
 		LastRunMessage: "",
-	}
-	if row.TriggerType == domain.AutomationTriggerWebhook || row.Status != domain.AutomationStatusRunning {
-		row.NextRunAt = time.Time{}
 	}
 	id, err := s.rules.Create(ctx, row)
 	if err != nil {
@@ -262,10 +276,7 @@ func (s *Service) UpdateRule(ctx context.Context, id int64, in RuleInput) (RuleV
 	existing.TriggerConfig = mustJSON(norm.TriggerConfig)
 	existing.Actions = mustJSON(norm.Actions)
 	existing.Status = norm.Status
-	existing.NextRunAt = computeNextRun(norm.TriggerType, norm.TriggerConfig, time.Now())
-	if existing.TriggerType == domain.AutomationTriggerWebhook || existing.Status != domain.AutomationStatusRunning {
-		existing.NextRunAt = time.Time{}
-	}
+	existing.NextRunAt = nextRunAtForRule(norm.TriggerType, norm.TriggerConfig, norm.Status)
 	if err := s.rules.Update(ctx, existing); err != nil {
 		if rollbackErr := rollbackStrm(ctx); rollbackErr != nil {
 			s.log.Warn("回滚 STRM 调度失败", "rule_id", id, "err", rollbackErr)
@@ -284,18 +295,18 @@ func (s *Service) ToggleRule(ctx context.Context, id int64) (RuleView, error) {
 	if err != nil {
 		return RuleView{}, err
 	}
-	if row.Status == domain.AutomationStatusRunning {
-		row.Status = domain.AutomationStatusPaused
-		row.NextRunAt = time.Time{}
-	} else {
-		row.Status = domain.AutomationStatusRunning
-		row.NextRunAt = computeNextRun(row.TriggerType, decodeMap(row.TriggerConfig), time.Now())
-		if row.TriggerType == domain.AutomationTriggerWebhook {
-			row.NextRunAt = time.Time{}
-		}
+	status := domain.AutomationStatusPaused
+	var nextRunAt time.Time
+	if row.Status != domain.AutomationStatusRunning {
+		status = domain.AutomationStatusRunning
+		nextRunAt = computeNextRun(row.TriggerType, decodeMap(row.TriggerConfig), time.Now())
 	}
-	if err := s.rules.Update(ctx, row); err != nil {
+	updated, err := s.rules.UpdateSchedule(ctx, row, status, nextRunAt)
+	if err != nil {
 		return RuleView{}, err
+	}
+	if !updated {
+		return RuleView{}, domain.Errorf(domain.CodeValidation, "规则状态或调度已变化，请刷新后重试")
 	}
 	return s.GetRule(ctx, id)
 }
@@ -320,6 +331,13 @@ func (s *Service) ListRuns(ctx context.Context, ruleID int64, limit int) ([]RunV
 		})
 	}
 	return out, nil
+}
+
+func nextRunAtForRule(triggerType string, config map[string]any, status string) time.Time {
+	if triggerType == domain.AutomationTriggerWebhook || status != domain.AutomationStatusRunning {
+		return time.Time{}
+	}
+	return computeNextRun(triggerType, config, time.Now())
 }
 
 func (s *Service) ClearRuns(ctx context.Context) (int, error) {
@@ -374,6 +392,12 @@ func (s *Service) ListOptions(ctx context.Context) (map[string]any, error) {
 }
 
 func (s *Service) toRuleView(row *domain.AutomationRule) RuleView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toRuleViewLocked(row)
+}
+
+func (s *Service) toRuleViewLocked(row *domain.AutomationRule) RuleView {
 	view := RuleView{
 		ID:             row.ID,
 		Name:           row.Name,
@@ -388,11 +412,9 @@ func (s *Service) toRuleView(row *domain.AutomationRule) RuleView {
 		CreatedAt:      formatTime(row.CreatedAt),
 		UpdatedAt:      formatTime(row.UpdatedAt),
 	}
-	s.mu.Lock()
 	view.IsRunning = s.runningRuleID == row.ID
 	if step := s.runningStep[row.ID]; step != nil {
 		view.RunningStep = cloneMap(step)
 	}
-	s.mu.Unlock()
 	return view
 }

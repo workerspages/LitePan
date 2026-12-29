@@ -84,15 +84,17 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	if err := prepareDataDirs(cfg); err != nil {
 		return nil, err
 	}
-	if status, restoreErr := backuprestore.ApplyPending(ctx, backuprestore.ApplyOptions{
+	restoreStatus, restoreErr := backuprestore.ApplyPending(ctx, backuprestore.ApplyOptions{
 		DataDir: cfg.DataDir,
 		DBPath:  cfg.DBPath,
 		Log:     logs.For(logx.ModuleSystem),
-	}); restoreErr != nil {
+	})
+	if restoreErr != nil {
 		return nil, fmt.Errorf("apply pending restore: %w", restoreErr)
-	} else if status.State == backuprestore.StateRestoreSuccess || status.State == backuprestore.StateRestoreRollback {
-		log.Info("备份恢复启动阶段已完成", "state", status.State, "backup_id", status.BackupID)
+	} else if restoreStatus.State == backuprestore.StateRestoreSuccess || restoreStatus.State == backuprestore.StateRestoreRollback {
+		log.Info("备份恢复启动阶段已完成", "state", restoreStatus.State, "backup_id", restoreStatus.BackupID)
 	}
+	discardCacheSnapshot := restoreStatus.State == backuprestore.StateRestoreSuccess && restoreStatus.Scope == backuprestore.ScopeFull
 
 	stBundle, err := openStore(ctx, cfg, logs)
 	if err != nil {
@@ -104,7 +106,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		}
 	}()
 
-	core, err := wireCore(ctx, cfg, logs, stBundle)
+	core, err := wireCore(ctx, cfg, logs, stBundle, discardCacheSnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +209,12 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 const (
-	shutdownHTTPBudget    = 8 * time.Second
-	shutdownFuseBudget    = 12 * time.Second
-	shutdownBusBudget     = 3 * time.Second
-	shutdownOfflineBudget = 20 * time.Second
-	shutdownUploadBudget  = 20 * time.Second
+	shutdownHTTPBudget       = 8 * time.Second
+	shutdownAutomationBudget = 6 * time.Second
+	shutdownFuseBudget       = 12 * time.Second
+	shutdownBusBudget        = 3 * time.Second
+	shutdownOfflineBudget    = 20 * time.Second
+	shutdownUploadBudget     = 20 * time.Second
 )
 
 // Shutdown 按依赖反序优雅关闭：先停 HTTP，再卸载 FUSE，最后关 DB。
@@ -240,6 +243,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 		}
 	}
 
+	if a.automation != nil {
+		automationCtx, cancelAutomation := context.WithTimeout(ctx, shutdownAutomationBudget)
+		if err := a.automation.Stop(automationCtx); err != nil {
+			a.log.Warn("自动联动停止异常", "err", err)
+		}
+		cancelAutomation()
+	}
 	if a.offlineDownloads != nil {
 		offlineCtx, cancelOffline := context.WithTimeout(ctx, shutdownOfflineBudget)
 		if err := a.offlineDownloads.Stop(offlineCtx); err != nil {

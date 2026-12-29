@@ -205,8 +205,8 @@ func (p *Planner) detectTargetNameConflicts() {
 		if action.Status == "done" || action.Status == "skipped" || action.Status == "failed" {
 			continue
 		}
-		targetParentID, ok := p.resolveExistingTargetParent(action.TargetParentID)
-		if !ok || targetParentID == "" {
+		targetParentID := p.resolveExistingTargetParent(action.TargetParentID)
+		if targetParentID == "" {
 			continue
 		}
 		action.Metadata = ensurePlanMeta(action.Metadata)
@@ -214,90 +214,55 @@ func (p *Planner) detectTargetNameConflicts() {
 		targetsByDir[targetParentID] = append(targetsByDir[targetParentID], action)
 	}
 	for parentID, actions := range targetsByDir {
-		items, err := p.files.List(p.ctx, p.accountID, parentID, false)
+		items, err := p.listDir(parentID)
 		if err != nil {
 			p.log(fmt.Sprintf("[计划] 目标目录同名预检失败: %s - %v（执行时将再次检查）", parentID, err))
 			continue
 		}
-		nameIndex := map[string]string{}
-		for _, item := range items {
-			nameIndex[item.Name] = item.ID
-		}
-		claimed := map[string]*moplan.PlanAction{}
-		for _, action := range actions {
-			if action.Status == "done" || action.Status == "skipped" || action.Status == "failed" {
+		for _, conflict := range moplan.TargetNameConflicts(items, actions, p.overwriteExisting) {
+			action := conflict.Action
+			if conflict.SkipReason == "" {
 				continue
 			}
-			if prev := claimed[action.TargetName]; prev != nil {
-				action.Status = "skipped"
-				action.Error = fmt.Sprintf("另一项也将生成同名「%s」", action.TargetName)
-				p.addTargetConflictSkip(action, action.Error)
-				continue
-			}
-			existingID := nameIndex[action.TargetName]
-			if existingID != "" && existingID != action.SourceID {
-				if p.overwriteExisting {
-					action.Metadata = ensurePlanMeta(action.Metadata)
-					action.Metadata["_overwrite_target_id"] = existingID
-				} else {
-					action.Status = "skipped"
-					action.Error = "目标已存在同名（未开启覆盖）"
-					p.addTargetConflictSkip(action, action.Error)
-					continue
-				}
-			}
-			claimed[action.TargetName] = action
+			action.Status = "skipped"
+			action.Error = conflict.SkipReason
+			p.addTargetConflictSkip(action, action.Error)
 		}
 	}
 }
 
-func (p *Planner) resolveExistingTargetParent(parentRef string) (string, bool) {
-	parentRef = strings.TrimSpace(parentRef)
-	if parentRef == "" {
-		return "", false
+func (p *Planner) resolveExistingTargetParent(parentRef string) string {
+	if strings.TrimSpace(parentRef) == "" {
+		return ""
 	}
-	if !strings.HasPrefix(parentRef, "ref:") {
-		return parentRef, true
+	actionID, ref := strings.CutPrefix(parentRef, "ref:")
+	if !ref {
+		return parentRef
 	}
-	actionID := strings.TrimPrefix(parentRef, "ref:")
 	for i := range p.actions {
 		action := &p.actions[i]
 		if action.ID != actionID {
 			continue
 		}
-		parentID, ok := p.resolveExistingTargetParent(action.TargetParentID)
-		if !ok || parentID == "" {
-			return "", false
+		if action.Kind != moplan.ActionKindEnsureDir && action.Kind != moplan.ActionKindMoveAndRenameDir {
+			return ""
 		}
-		switch action.Kind {
-		case moplan.ActionKindEnsureDir, moplan.ActionKindMoveAndRenameDir:
-			existingID, err := p.findExistingChild(parentID, action.TargetName, true)
-			if err != nil || existingID == "" {
-				return "", false
+		parentID := p.resolveExistingTargetParent(action.TargetParentID)
+		if parentID == "" {
+			return ""
+		}
+		items, err := p.listDir(parentID)
+		if err != nil {
+			return ""
+		}
+		for _, item := range items {
+			if item.IsDir && item.Name == action.TargetName {
+				return item.ID
 			}
-			return existingID, true
-		default:
-			return "", false
 		}
+		break
 	}
-	return "", false
-}
-
-func (p *Planner) findExistingChild(parentID, name string, dirOnly bool) (string, error) {
-	items, err := p.files.List(p.ctx, p.accountID, parentID, false)
-	if err != nil {
-		return "", err
-	}
-	for _, item := range items {
-		if item.Name != name {
-			continue
-		}
-		if dirOnly && !item.IsDir {
-			continue
-		}
-		return item.ID, nil
-	}
-	return "", nil
+	return ""
 }
 
 func (p *Planner) addTargetConflictSkip(action *moplan.PlanAction, reason string) {
@@ -324,7 +289,7 @@ func aMetadata(a *moplan.PlanAction, key string) any {
 }
 
 func strMeta(v any, fallback string) string {
-	if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && s != "<nil>" {
+	if s, _ := v.(string); strings.TrimSpace(s) != "" {
 		return s
 	}
 	return fallback

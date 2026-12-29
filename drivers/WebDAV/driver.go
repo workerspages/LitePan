@@ -59,6 +59,12 @@ func (d *Driver) Init(ctx context.Context) error {
 	c := gowebdav.NewAuthClient(addr, gowebdav.NewAutoAuth(d.add.Username, d.add.Password))
 	c.SetTimeout(secondsOr(d.add.Timeout, defaultTimeout))
 	c.SetHeader("User-Agent", httpx.DefaultUserAgent)
+	// 普通客户端的 PUT 仅用于 COPY 回退，显式上传另用 uploadClient。
+	c.SetInterceptor(func(method string, req *http.Request) {
+		if method == http.MethodPut {
+			req.Header.Set("If-None-Match", "*")
+		}
+	})
 	if d.add.TLSSkip {
 		c.SetTransport(buildTransport(d.add))
 	}
@@ -163,9 +169,21 @@ func (d *Driver) GetFileInfo(ctx context.Context, fileID string) (*domain.FileIt
 			IDKind: domain.IDPath,
 		}, nil
 	}
-	fi, err := c.Stat(path)
+	info, err := c.Stat(path)
+	fi, _ := info.(*gowebdav.File)
+	// 某些服务端要求目录的 PROPFIND 路径带尾斜杠。
+	if gowebdav.IsErrCode(err, http.StatusOK) && !strings.HasSuffix(path, "/") {
+		retried, retryErr := c.Stat(path + "/")
+		directory, _ := retried.(*gowebdav.File)
+		if retryErr == nil && directory != nil && directory.IsDir() {
+			fi, err = directory, nil
+		}
+	}
 	if err != nil {
 		return nil, mapError(err)
+	}
+	if fi == nil {
+		return nil, domain.Errf(domain.CodeNotFound)
 	}
 	wdPath, _ := webdavPath(fi)
 	if wdPath == "" {
@@ -195,7 +213,7 @@ func (d *Driver) ensureUploadClient() (*gowebdav.Client, error) {
 func webdavPath(fi interface{ Name() string }) (string, bool) {
 	type pather interface{ Path() string }
 	if p, ok := fi.(pather); ok {
-		if s := strings.TrimSpace(p.Path()); s != "" {
+		if s := p.Path(); s != "" {
 			return s, true
 		}
 	}
