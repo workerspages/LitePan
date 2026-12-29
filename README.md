@@ -115,7 +115,7 @@ services:
     # 注意：也可以在程序内「目录整理 → TMDB 设置」填写反代主域名（自动补 /3 与 /t/p），与 hosts 二选一即可
 ```
 
-## 精简版
+## 精简版 Docker Compose 部署
 - 只用网页、OpenList、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
 ```yaml
 services:
