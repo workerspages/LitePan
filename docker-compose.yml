@@ -22,3 +22,20 @@ services:
       - /dev/fuse:/dev/fuse
     pid: "host"
     privileged: true
+
+
+# 精简版
+# 只用网页、OpenList、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
+services:
+  litepan:
+    image: ghcr.io/workerspages/litepan:litepan-openlist
+    container_name: litepan
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
+      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+    volumes:
+      - ./data:/app/data
