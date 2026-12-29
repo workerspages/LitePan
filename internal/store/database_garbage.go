@@ -89,7 +89,7 @@ func (db *DB) ScanGarbage(ctx context.Context) ([]DatabaseGarbage, error) {
 
 	var runCount int64
 	var runIDs string
-	if err := db.read.QueryRowContext(ctx,
+	if err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*), json_group_array(id ORDER BY id) FROM strm_runs WHERE `+finishedStrmRun,
 	).Scan(&runCount, &runIDs); err != nil {
 		return nil, fmt.Errorf("scan STRM run history: %w", err)
@@ -147,7 +147,7 @@ func (db *DB) CleanupGarbage(ctx context.Context, key string) (int64, error) {
 	}
 	if ids, ok := strings.CutPrefix(key, strmRunHistoryKeyPrefix); ok {
 		// 清单使用扫描时的已结束账单 ID，扫描后才结束的旧任务也不会被纳入。
-		res, err := db.write.ExecContext(ctx,
+		res, err := db.ExecContext(ctx,
 			`DELETE FROM strm_runs WHERE `+finishedStrmRun+` AND id IN (SELECT value FROM json_each(?) WHERE type = 'integer')`, ids)
 		if err != nil {
 			return 0, fmt.Errorf("cleanup STRM run history: %w", err)

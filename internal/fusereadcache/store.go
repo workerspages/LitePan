@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	_ "github.com/glebarez/go-sqlite"
 )
 
 type blockMeta struct {

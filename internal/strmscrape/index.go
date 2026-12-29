@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"litepan/internal/domain"
+
+	_ "github.com/glebarez/go-sqlite"
 )
 
 // 旧索引按作品根过滤，升级后需按排除目录重建作品和集数。

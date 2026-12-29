@@ -11,8 +11,8 @@ type Account struct {
 	IsActive   bool
 	IsDefault  bool
 	SortOrder  int
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	CreatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
+	UpdatedAt  time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
 }
 
 // AuthStatus 是认证状态机的状态枚举。
@@ -44,9 +44,9 @@ type AuthState struct {
 	TokenExpires    time.Time
 	Cookie          string
 	CookieExpires   time.Time
-	ActiveAttempts  int
-	PassiveAttempts int
-	DeniedAttempts  int
+	ActiveAttempts  int `gorm:"not null;default:0"`
+	PassiveAttempts int `gorm:"not null;default:0"`
+	DeniedAttempts  int `gorm:"not null;default:0"`
 	LastError       string
 	LastFailureKind AuthFailureKind
 	NextRetryAt     time.Time

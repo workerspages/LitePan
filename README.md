@@ -77,21 +77,24 @@
 
 ## ▎ 快速开始
 
-**Docker Compose 部署** · 本例固定使用 `latest` 镜像
+**Docker Compose 部署** · 本分支（`litepan`，仅 LitePan）镜像标签为 `litepan`；`latest` 是含 OpenList sidecar 的 `litepan-openlist` 分支镜像，不要混用
 
 ```yaml
 services:
   litepan:
-    image: ponphil/litepan:latest
+    image: ghcr.io/workerspages/litepan:litepan
     container_name: litepan
     restart: unless-stopped
     ports:
-      - "5211:5211"
+      - "8080:8080"
       # 内置 Magnet 的 TCP/uTP/DHT 监听端口；若在后台修改，需同步调整映射
       - "42069:42069/tcp"
       - "42069:42069/udp"
     environment:
       - TZ=Asia/Shanghai
+      # 可选：外接数据库配置（默认使用内置 SQLite）
+      # - LITEPAN_DB_DRIVER=mysql
+      # - LITEPAN_DB_DSN=user:password@tcp(host:port)/dbname?charset=utf8mb4&parseTime=true&loc=Local
     volumes:
       - ./data:/app/data
       - ./strm:/app/strm
@@ -110,7 +113,7 @@ services:
     # 注意：也可以在程序内「目录整理 → TMDB 设置」填写反代主域名（自动补 /3 与 /t/p），与 hosts 二选一即可
 ```
 
-打开 `http://你的IP:5211`，默认管理员密码均为admin。  
+打开 `http://你的IP:8080/`（根路径），默认管理员账号/密码均为 `admin`，登录后请立即修改密码。本分支不内置 OpenList sidecar，也没有 `/OpenList` 入口；如需连接外部 OpenList，在 LitePan 里添加 OpenList 账号并填写外部服务地址即可。  
 需要 FUSE 时请确保宿主机具备 `/dev/fuse` 权限。
 
 > [!NOTE]
@@ -137,6 +140,42 @@ go run ./cmd/litepan
 ```
 
 首次或依赖变更时先在 `web/` 执行 `npm ci`。
+
+## ▎ PaaS 部署（如 Railway）
+
+Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端口做健康检查与公网路由；镜像默认 `LITEPAN_LISTEN=:8080`，对不上会导致部署失败。
+
+在 Railway Service 的 **Variables** 中添加：
+
+| 变量名 | 值 |
+|---|---|
+| `LITEPAN_LISTEN` | `:${{PORT}}` |
+| `LITEPAN_DB_DRIVER` | `mysql`（外接数据库时填，不填则用内置 SQLite） |
+| `LITEPAN_DB_DSN` | `user:password@tcp(host:port)/dbname?charset=utf8mb4&parseTime=true&loc=Local`（外接数据库时填） |
+
+**外接数据库**：本仓库在原版基础上增加了 MySQL 支持，专为无持久化存储的 PaaS 平台准备。填好上面两个变量后程序会自动建表，无需挂载 Volume。
+
+另外建议：
+
+- 若使用内置 SQLite：添加一个 **Volume**，挂载路径填 `/app/data`，否则重新部署后数据丢失。
+- PaaS 不提供 `privileged` / `/dev/fuse`，FUSE 本地挂载不可用（不影响启动，WebDAV 与 STRM 功能正常）。
+
+
+### 分支说明
+
+| 分支 | 内容 | 镜像标签 |
+|---|---|---|
+| `litepan`（本分支） | 仅 LitePan，含外接 MySQL 支持 | `ghcr.io/workerspages/litepan:litepan` |
+| `litepan-openlist`（默认分支） | LitePan + 内置 OpenList sidecar，根路径打开 LitePan、`/OpenList` 打开 OpenList | `ghcr.io/workerspages/litepan:latest` |
+
+同步上游时不要直接点 GitHub 的 “Sync fork” 覆盖：本仓库深度定制了数据库层（MySQL 支持）和监听端口，冲突时必须保留 `internal/store/`、`internal/config/` 中的 MySQL 逻辑，再吸收上游新功能。
+
+### 排查
+
+- 打不开页面：确认容器监听 `8080`（`LITEPAN_LISTEN=:8080`，不要只填 `8080`）；Railway 上填 `:${{PORT}}`。
+- 重部署后数据丢失：内置 SQLite 未挂 Volume，或 MySQL 变量未生效；检查 `LITEPAN_DB_DRIVER=mysql` 与 `LITEPAN_DB_DSN` 是否成对填写。
+- MySQL 连接失败：核对 DSN 的 host/port（云数据库通常不是 3306）；强制 TLS 的服务商在 DSN 末尾追加 `&tls=skip-verify`。
+- 管理 API 返回 403：多为默认管理员密码未修改，先改密码再重试。
 
 ## ▎ 支持
 

@@ -43,7 +43,7 @@ type AutomationRule struct {
 	ID             int64
 	Name           string
 	TriggerType    string
-	TriggerConfig  json.RawMessage
+	TriggerConfig  json.RawMessage `gorm:"column:trigger_config"`
 	Actions        json.RawMessage `gorm:"column:actions_json"`
 	Status         string
 	NextRunAt      time.Time
@@ -60,10 +60,10 @@ type AutomationRun struct {
 	TriggerSource string
 	Status        string
 	Message       string
-	Result        json.RawMessage
+	Result        json.RawMessage `gorm:"column:result_json;type:text"`
 	StartedAt     time.Time
 	FinishedAt    time.Time
-	CreatedAt     time.Time
+	CreatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
 }
 
 type AutomationRuleRepository interface {

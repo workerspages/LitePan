@@ -57,8 +57,23 @@ func (r *strmTaskRepo) Update(ctx context.Context, task *domain.StrmTask) error 
 }
 
 func (r *strmTaskRepo) Delete(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM strm_tasks WHERE id=?`, id)
-	return wrapDB(err)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapDB(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// AutoMigrate 模型没有外键，显式模拟上游 ON DELETE CASCADE。
+	for _, query := range []string{
+		`DELETE FROM strm_run_entries WHERE run_id IN (SELECT id FROM strm_runs WHERE task_id=?)`,
+		`DELETE FROM strm_runs WHERE task_id=?`,
+		`DELETE FROM strm_branches WHERE task_id=?`,
+		`DELETE FROM strm_tasks WHERE id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, query, id); err != nil {
+			return wrapDB(err)
+		}
+	}
+	return wrapDB(tx.Commit())
 }
 
 func (r *strmTaskRepo) Get(ctx context.Context, id int64) (*domain.StrmTask, error) {
@@ -158,8 +173,8 @@ type strmBranchRepo struct{ db *DB }
 func (r *strmBranchRepo) Create(ctx context.Context, branch *domain.StrmBranch) (int64, error) {
 	res, err := r.db.ExecContext(ctx,
 		`INSERT INTO strm_branches
-		  (task_id,account_id,parent_id,path,relative_path,recursive,retention_days,expires_at,branch_type,status,source)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		  (task_id,account_id,parent_id,path,relative_path,recursive,retention_days,expires_at,branch_type,status,source,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
 		branch.TaskID, branch.AccountID, branch.ParentID, branch.Path, branch.RelativePath,
 		boolToInt(branch.Recursive), branch.RetentionDays, tsValue(branch.ExpiresAt),
 		branch.BranchType, branch.Status, branch.Source)
