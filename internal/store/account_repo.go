@@ -36,7 +36,7 @@ func (r *accountRepo) Update(ctx context.Context, a *domain.Account) error {
 
 // CreateWithAuth 在一个事务里创建账号及认证状态；认证写入失败时账号也不落库。
 func (r *accountRepo) CreateWithAuth(ctx context.Context, a *domain.Account, st *domain.AuthState, singleton bool) (int64, error) {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, wrapDB(err)
 	}
@@ -68,7 +68,7 @@ func (r *accountRepo) CreateWithAuth(ctx context.Context, a *domain.Account, st 
 
 // UpdateWithAuth 在一个事务里更新账号及认证状态；任一步失败都整体回滚。
 func (r *accountRepo) UpdateWithAuth(ctx context.Context, a *domain.Account, st *domain.AuthState) error {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return wrapDB(err)
 	}
@@ -90,15 +90,14 @@ func (r *accountRepo) UpdateWithAuth(ctx context.Context, a *domain.Account, st 
 }
 
 func (r *accountRepo) Delete(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM cloud_accounts WHERE id=?`, id)
-	return wrapDB(err)
+	return r.DeleteWithDependents(ctx, id)
 }
 
 // DeleteWithDependents 在一个事务里删除账号和全部库内关联数据。
-// 有外键的表交给 ON DELETE CASCADE；其余表必须显式删除，其中跨盘源任务的
+// AutoMigrate 模型没有外键，全部关联表显式删除；其中跨盘源任务的
 // 上传阶段仍属于目标账号，只在下载阶段才跟随源账号删除。
 func (r *accountRepo) DeleteWithDependents(ctx context.Context, id int64) error {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return wrapDB(err)
 	}
@@ -112,6 +111,15 @@ func (r *accountRepo) DeleteWithDependents(ctx context.Context, id int64) error 
 		{`DELETE FROM offline_download_tasks WHERE account_id=?`, []any{id}},
 		{`DELETE FROM quarktv_bindings WHERE account_id=?`, []any{id}},
 		{`DELETE FROM strm_remote_dir_cache WHERE account_id=?`, []any{id}},
+		{`DELETE FROM strm_run_entries WHERE run_id IN
+		  (SELECT id FROM strm_runs WHERE task_id IN (SELECT id FROM strm_tasks WHERE account_id=?))`, []any{id}},
+		{`DELETE FROM strm_runs WHERE task_id IN (SELECT id FROM strm_tasks WHERE account_id=?)`, []any{id}},
+		{`DELETE FROM strm_branches WHERE account_id=? OR task_id IN (SELECT id FROM strm_tasks WHERE account_id=?)`, []any{id, id}},
+		{`DELETE FROM strm_tasks WHERE account_id=?`, []any{id}},
+		{`DELETE FROM cache_retention_tasks WHERE account_id=?`, []any{id}},
+		{`DELETE FROM media_organize_tasks WHERE account_id=?`, []any{id}},
+		{`DELETE FROM fuse_mounts WHERE account_id=?`, []any{id}},
+		{`DELETE FROM account_auth_states WHERE account_id=?`, []any{id}},
 	}
 	for _, item := range queries {
 		if _, err := tx.ExecContext(ctx, item.query, item.args...); err != nil {

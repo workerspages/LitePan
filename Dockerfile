@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG DEBIAN_IMAGE=debian:bookworm-slim
-# OpenList 版本：latest 表示每次构建都用最新 release；也可 pin 死，如 v4.1.6
+# OpenList 版本：latest 表示每次构建都用最新 release；也可 pin 死，如 v4.2.10
 ARG OPENLIST_VERSION=latest
 
 FROM node:24-bookworm-slim AS web

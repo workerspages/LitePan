@@ -60,7 +60,7 @@ func (r *offlineDownloadTaskRepo) Update(ctx context.Context, rec *domain.Offlin
 	if rec == nil || rec.TaskID == "" {
 		return false, domain.Errorf(domain.CodeValidation, "无效离线下载任务")
 	}
-	result, err := r.db.write.ExecContext(ctx, `
+	result, err := r.db.ExecContext(ctx, `
 UPDATE offline_download_tasks SET
     account_id=?, account_name=?, driver_type=?, provider_kind=?, executor_type=?, source_kind=?, source=?, name=?,
     provider_task_id=?, info_hash=?, target_parent_id=?, target_display_path=?, status=?,

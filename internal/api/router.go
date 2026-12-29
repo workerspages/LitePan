@@ -575,7 +575,7 @@ func NewRouter(d Deps) http.Handler {
 	}
 	r.Handle("/*", spaHandler(sub))
 
-	return davBypass(davSrv, r)
+	return combinedEntryBypass(davBypass(davSrv, r))
 }
 
 // chi 不认 WebDAV 方法，/dav 须在外层旁路

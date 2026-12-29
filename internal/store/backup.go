@@ -17,7 +17,7 @@ type BackupCounts struct {
 // SnapshotTo 通过 SQLite VACUUM INTO 创建一致性单文件快照。
 // 调用方必须传入尚不存在的目标文件。
 func (db *DB) SnapshotTo(ctx context.Context, destination string) error {
-	if db == nil || db == nil {
+	if db == nil || db.GormDB == nil {
 		return fmt.Errorf("database is not open")
 	}
 	abs, err := filepath.Abs(destination)
@@ -53,7 +53,7 @@ func (db *DB) SchemaVersion(ctx context.Context) (int, error) {
 
 // SupportedSchemaVersion 返回当前程序能迁移到的最高 schema 版本。
 func SupportedSchemaVersion() (int, error) {
-	return 22, nil
+	return 27, nil
 }
 
 // IntegrityCheck 执行 SQLite 完整性校验。

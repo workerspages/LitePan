@@ -10,7 +10,7 @@ import (
 type authStateRepo struct{ db *DB }
 
 func (r *authStateRepo) Get(ctx context.Context, accountID int64) (*domain.AuthState, error) {
-	row := r.db.read.QueryRowContext(ctx,
+	row := r.db.QueryRowContext(ctx,
 		`SELECT account_id,status,access_token,refresh_token,token_expires,cookie,cookie_expires,
 		        active_attempts,passive_attempts,denied_attempts,last_error,last_failure_kind,next_retry_at,last_refresh_at,last_notified_at
 		 FROM account_auth_states WHERE account_id=?`, accountID)
@@ -42,7 +42,7 @@ func (r *authStateRepo) Get(ctx context.Context, accountID int64) (*domain.AuthS
 }
 
 func (r *authStateRepo) Upsert(ctx context.Context, s *domain.AuthState) error {
-	return upsertAuthState(ctx, r.db.write, s)
+	return upsertAuthState(ctx, r.db, s)
 }
 
 type sqlExecer interface {
@@ -73,6 +73,6 @@ func upsertAuthState(ctx context.Context, exec sqlExecer, s *domain.AuthState) e
 }
 
 func (r *authStateRepo) Delete(ctx context.Context, accountID int64) error {
-	_, err := r.db.write.ExecContext(ctx, `DELETE FROM account_auth_states WHERE account_id=?`, accountID)
+	_, err := r.db.ExecContext(ctx, `DELETE FROM account_auth_states WHERE account_id=?`, accountID)
 	return wrapDB(err)
 }

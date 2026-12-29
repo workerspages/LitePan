@@ -39,7 +39,7 @@ func (r *automationRuleRepo) Update(ctx context.Context, rule *domain.Automation
 }
 
 func (r *automationRuleRepo) UpdateSchedule(ctx context.Context, previous *domain.AutomationRule, status string, nextRunAt time.Time) (bool, error) {
-	res, err := r.db.write.ExecContext(ctx,
+	res, err := r.db.ExecContext(ctx,
 		`UPDATE automation_rules SET status=?, next_run_at=?, updated_at=CURRENT_TIMESTAMP
 		 WHERE id=? AND status=? AND trigger_type=? AND trigger_config=? AND datetime(next_run_at) IS ?`,
 		status, tsValue(nextRunAt), previous.ID, previous.Status, previous.TriggerType, string(previous.TriggerConfig), tsValue(previous.NextRunAt))
@@ -51,15 +51,25 @@ func (r *automationRuleRepo) UpdateSchedule(ctx context.Context, previous *domai
 }
 
 func (r *automationRuleRepo) UpdateLastRun(ctx context.Context, run *domain.AutomationRun) error {
-	_, err := r.db.write.ExecContext(ctx,
+	_, err := r.db.ExecContext(ctx,
 		`UPDATE automation_rules SET last_run_at=?, last_run_status=?, last_run_message=? WHERE id=?`,
 		tsValue(run.FinishedAt), run.Status, run.Message, run.RuleID)
 	return wrapDB(err)
 }
 
 func (r *automationRuleRepo) Delete(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM automation_rules WHERE id=?`, id)
-	return wrapDB(err)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapDB(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM automation_runs WHERE rule_id=?`, id); err != nil {
+		return wrapDB(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM automation_rules WHERE id=?`, id); err != nil {
+		return wrapDB(err)
+	}
+	return wrapDB(tx.Commit())
 }
 
 func (r *automationRuleRepo) Get(ctx context.Context, id int64) (*domain.AutomationRule, error) {
@@ -129,8 +139,8 @@ type automationRunRepo struct{ db *DB }
 func (r *automationRunRepo) Create(ctx context.Context, run *domain.AutomationRun) (int64, error) {
 	res, err := r.db.ExecContext(ctx,
 		`INSERT INTO automation_runs
-		  (rule_id, trigger_source, status, message, result_json, started_at, finished_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		  (rule_id, trigger_source, status, message, result_json, started_at, finished_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
 		run.RuleID, run.TriggerSource, run.Status, run.Message, string(run.Result), tsValue(run.StartedAt), tsValue(run.FinishedAt))
 	if err != nil {
 		return 0, wrapDB(err)
@@ -152,7 +162,7 @@ func (r *automationRunRepo) Update(ctx context.Context, run *domain.AutomationRu
 }
 
 func (r *automationRunRepo) InterruptRunning(ctx context.Context, finishedAt time.Time, message string) error {
-	_, err := r.db.write.ExecContext(ctx,
+	_, err := r.db.ExecContext(ctx,
 		`UPDATE automation_runs SET status=?, message=?, finished_at=? WHERE status=?`,
 		domain.AutomationRunFailed, message, tsValue(finishedAt), domain.AutomationRunRunning)
 	return wrapDB(err)

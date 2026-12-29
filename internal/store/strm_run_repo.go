@@ -16,7 +16,7 @@ const (
 type strmRunRepo struct{ db *DB }
 
 func (r *strmRunRepo) Begin(ctx context.Context, taskID int64, run domain.StrmRun) (int64, error) {
-	result, err := r.db.write.ExecContext(ctx, `
+	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO strm_runs (task_id, source, mode, scan_mode, started_at) VALUES (?, ?, ?, ?, ?)`,
 		taskID, run.Source, run.Mode, run.ScanMode, run.StartedAt)
 	if err != nil {
@@ -26,7 +26,7 @@ func (r *strmRunRepo) Begin(ctx context.Context, taskID int64, run domain.StrmRu
 }
 
 func (r *strmRunRepo) Append(ctx context.Context, runID int64, entries []domain.StrmRunEntry) error {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -47,7 +47,7 @@ func (r *strmRunRepo) Append(ctx context.Context, runID int64, entries []domain.
 }
 
 func (r *strmRunRepo) Finish(ctx context.Context, taskID int64, run domain.StrmRun) error {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func (r *strmRunRepo) Finish(ctx context.Context, taskID int64, run domain.StrmR
 }
 
 func (r *strmRunRepo) Recover(ctx context.Context) error {
-	tx, err := r.db.write.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (r *strmRunRepo) Recover(ctx context.Context) error {
 }
 
 func (r *strmRunRepo) List(ctx context.Context, taskID int64) ([]domain.StrmRun, error) {
-	rows, err := r.db.read.QueryContext(ctx, `
+	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, source, mode, scan_mode, status, started_at, finished_at, reason, scanned
 		FROM strm_runs WHERE task_id=? ORDER BY id DESC LIMIT ?`, taskID, strmRunRetention+1)
 	if err != nil {
@@ -120,7 +120,7 @@ func (r *strmRunRepo) List(ctx context.Context, taskID int64) ([]domain.StrmRun,
 
 func (r *strmRunRepo) Entries(ctx context.Context, taskID, runID int64, action domain.StrmRunAction, after int64) (domain.StrmRunPage, error) {
 	page := domain.StrmRunPage{Counts: make(map[domain.StrmRunAction]int64), Items: make([]domain.StrmRunEntry, 0)}
-	tx, err := r.db.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return page, err
 	}
@@ -160,7 +160,9 @@ func (r *strmRunRepo) Entries(ctx context.Context, taskID, runID int64, action d
 	return page, rows.Err()
 }
 
-func readStrmRunCounts(ctx context.Context, tx *sql.Tx, runID int64, counts map[domain.StrmRunAction]int64) error {
+func readStrmRunCounts(ctx context.Context, tx interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, runID int64, counts map[domain.StrmRunAction]int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT action, COUNT(*) FROM strm_run_entries WHERE run_id=? GROUP BY action`, runID)
 	if err != nil {
 		return err

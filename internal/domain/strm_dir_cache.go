@@ -7,10 +7,10 @@ import (
 
 // StrmDirCacheEntry 是 STRM 清单模式使用的远端目录 pid→路径 缓存记录。
 type StrmDirCacheEntry struct {
-	AccountID   int64
-	DirID       string
+	AccountID   int64  `gorm:"primaryKey"`
+	DirID       string `gorm:"primaryKey;size:191"`
 	DirPath     string
-	AncestorIDs []string
+	AncestorIDs []string `gorm:"column:ancestor_ids;type:text;not null;default:'[]';serializer:json"`
 	LastSeenAt  time.Time
 }
 
@@ -37,4 +37,8 @@ type StrmDirCacheRepository interface {
 	DeleteAll(ctx context.Context) (int64, error)
 	// CountByAccount 返回某账号缓存条数。
 	CountByAccount(ctx context.Context, accountID int64) (int64, error)
+}
+
+func (StrmDirCacheEntry) TableName() string {
+	return "strm_remote_dir_cache"
 }

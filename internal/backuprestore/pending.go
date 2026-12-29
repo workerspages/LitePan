@@ -133,7 +133,7 @@ func createRollback(ctx context.Context, dataDir, dbPath, rollbackDir string) (r
 	manifest := rollbackManifest{Version: 1, CreatedAt: nowText()}
 	if _, err := os.Stat(dbPath); err == nil {
 		manifest.DatabaseExisted = true
-		db, err := store.Open(ctx, store.Options{Path: dbPath})
+		db, err := store.Open(ctx, store.Options{DSN: dbPath})
 		if err != nil {
 			return rollbackManifest{}, err
 		}

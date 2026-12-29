@@ -21,8 +21,8 @@ func (r *cacheRetentionRepo) Create(ctx context.Context, task *domain.CacheReten
 	res, err := r.db.ExecContext(ctx,
 		`INSERT INTO cache_retention_tasks
 		  (account_id,parent_id,path,scan_depth,api_interval,refresh_interval,status,paused_reason,
-		   time_window_enabled,time_start,time_end)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		   time_window_enabled,time_start,time_end,file_count,last_refresh_status,last_duration_ms,last_api_calls,last_skip_calls,last_scanned_dirs,last_run_config_fp,error_message,ignore_large_scope_warn,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,0,'',0,0,0,0,'','',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
 		task.AccountID, task.ParentID, task.Path, task.ScanDepth, task.ApiInterval, task.RefreshInterval,
 		task.Status, task.PausedReason, boolToInt(task.TimeWindowEnabled), task.TimeStart, task.TimeEnd)
 	if err != nil {
