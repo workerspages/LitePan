@@ -77,12 +77,12 @@
 
 ## ▎ 快速开始
 
-**Docker Compose 部署** · 镜像标签：`Beta`或指定`v0.5.7-Beta`
+**Docker Compose 部署** · 本分支（`litepan`，仅 LitePan）镜像标签为 `litepan`；`latest` 是含 OpenList sidecar 的 `litepan-openlist` 分支镜像，不要混用
 
 ```yaml
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:latest
+    image: ghcr.io/workerspages/litepan:litepan
     container_name: litepan
     restart: unless-stopped
     ports:
@@ -113,12 +113,33 @@ services:
     # 注意：也可以在程序内「目录整理 → TMDB 设置」填写反代主域名（自动补 /3 与 /t/p），与 hosts 二选一即可
 ```
 
-打开 `http://你的IP:8080`，默认管理员密码均为admin。  
+打开 `http://你的IP:8080/`（根路径），默认管理员账号/密码均为 `admin`，登录后请立即修改密码。本分支不内置 OpenList sidecar，也没有 `/OpenList` 入口；如需连接外部 OpenList，在 LitePan 里添加 OpenList 账号并填写外部服务地址即可。  
 需要 FUSE 时请确保宿主机具备 `/dev/fuse` 权限。
 
-> [!WARNING]
-> **不要用 `ponphil/litepan:latest` 部署本仓库对应的 Go 版。**  
-> `latest` 仍是 Python 旧版镜像。若你需要旧版程序与 Compose 脚本，请前往归档仓库：[LitePan-old](https://github.com/Ponphil/LitePan-old)。
+> [!NOTE]
+> 若你需要旧版 Python 程序与 Compose 脚本，请前往归档仓库：[LitePan-old](https://github.com/Ponphil/LitePan-old)。
+
+## ▎ 从源码构建
+
+可按 Go 1.27.4 与 Node.js 24 环境构建（与 Dockerfile 一致）。前端源码位于 `web/`，构建输出 `internal/api/web/` 不入库，编译 Go 前必须先构建前端：
+
+```bash
+make web
+make build          # 需要 FUSE；不使用 FUSE 时用 make build-nofuse
+```
+
+`make web` 首次会自动执行 `npm ci` 并生成 `internal/api/web/`；`make build`、`make test`、`make lint` 都已依赖这一步。依赖变更后可显式运行 `make web-install`。如果直接执行 `go build` 或 `go test`，请先运行 `make web`。
+
+也可以手动构建：
+
+```bash
+cd web
+npm run build
+cd ..
+go run ./cmd/litepan
+```
+
+首次或依赖变更时先在 `web/` 执行 `npm ci`。
 
 ## ▎ PaaS 部署（如 Railway）
 
@@ -140,66 +161,21 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 - PaaS 不提供 `privileged` / `/dev/fuse`，FUSE 本地挂载不可用（不影响启动，WebDAV 与 STRM 功能正常）。
 
 
+### 分支说明
 
+| 分支 | 内容 | 镜像标签 |
+|---|---|---|
+| `litepan`（本分支） | 仅 LitePan，含外接 MySQL 支持 | `ghcr.io/workerspages/litepan:litepan` |
+| `litepan-openlist`（默认分支） | LitePan + 内置 OpenList sidecar，根路径打开 LitePan、`/OpenList` 打开 OpenList | `ghcr.io/workerspages/litepan:latest` |
 
-注意！！！由于您的项目是从上游（原作者）Fork 过来的，并且我们在其中**深度定制了底层数据库代码（加入了 MySQL 支持）并修改了端口**，因此在同步上游更新时，有几点非常重要的事情需要注意。
+同步上游时不要直接点 GitHub 的 “Sync fork” 覆盖：本仓库深度定制了数据库层（MySQL 支持）和监听端口，冲突时必须保留 `internal/store/`、`internal/config/` 中的 MySQL 逻辑，再吸收上游新功能。
 
-以下是同步上游更新的最常用方法和注意事项：
+### 排查
 
-### 方法一：通过 GitHub 网页端一键同步 （最简单）
-1. 登录 GitHub，进入您自己的 `workerspages/LitePan` 仓库主页。
-2. 在代码列表的上方，找到一个写着 **"Sync fork"**（同步分支）的下拉按钮。
-3. 点击它，GitHub 会检查原作者的仓库是否有新的提交。
-4. 如果有更新，点击 **"Update branch"** 即可自动将原作者的新代码合并到您的仓库中。
-5. 合并完成后，您的 GitHub Actions 会自动触发，为您构建包含最新功能的镜像。
-
-### ⚠️ 核心警告：可能会遇到“合并冲突 (Merge Conflict)”
-因为我们修改了原项目核心的配置文件 (`internal/config/config.go`) 和数据库模块 (`internal/store/...`)，如果原作者恰好也修改了这几个文件（比如增加了新的数据库字段、修改了配置结构），点击 "Sync fork" 时，GitHub 可能会提示 **"This branch has conflicts that must be resolved"**。
-
-**如果遇到冲突该怎么办？**
-* GitHub 会提供一个 Web 编辑器让您手动解决冲突。
-* 在解决冲突时，**必须保留我们新加的 MySQL 逻辑**（比如 `gorm` 相关的代码），同时合并原作者的新功能。
-* **建议：** 如果您遇到了解决不了的冲突，可以随时将冲突的代码发给我，或者让我帮您拉取代码进行合并，我会帮您保留 MySQL 兼容性的同时接入最新功能。
-
-### 方法二：通过本地命令行同步（进阶版）
-如果您习惯使用本地 Git 环境，可以通过以下命令拉取并合并上游更新：
-
-```bash
-# 1. 添加原作者的仓库地址为 upstream (仅需执行一次)
-git remote add upstream https://github.com/原作者的用户名/LitePan.git
-
-# 2. 拉取原作者的最新代码
-git fetch upstream
-
-# 3. 切换到您的 main 分支
-git checkout main
-
-# 4. 将原作者的代码合并到您的分支
-git merge upstream/main
-
-# 5. 如果有冲突，手动修改文件解决冲突后提交
-git add .
-git commit -m "Merge upstream updates"
-
-# 6. 推送到您自己的 GitHub
-git push origin main
-```
-
-**总结：**
-日常您可以偶尔点一下 GitHub 页面上的 **"Sync fork"**。如果一切顺利自动合并了，那就万事大吉；如果报错提示冲突，先不要慌，不要直接覆盖掉我们的修改，您可以随时带着冲突回来找我！
-
-
-
-
-
-
-
-
-
-
-
-
-
+- 打不开页面：确认容器监听 `8080`（`LITEPAN_LISTEN=:8080`，不要只填 `8080`）；Railway 上填 `:${{PORT}}`。
+- 重部署后数据丢失：内置 SQLite 未挂 Volume，或 MySQL 变量未生效；检查 `LITEPAN_DB_DRIVER=mysql` 与 `LITEPAN_DB_DSN` 是否成对填写。
+- MySQL 连接失败：核对 DSN 的 host/port（云数据库通常不是 3306）；强制 TLS 的服务商在 DSN 末尾追加 `&tls=skip-verify`。
+- 管理 API 返回 403：多为默认管理员密码未修改，先改密码再重试。
 
 ## ▎ 支持
 
@@ -225,7 +201,7 @@ git push origin main
 
 交流请到 <a href="https://space.bilibili.com/1501989416">B 站主页</a>。  
 暂不接受公开 PR；有维护意愿请私信。
-外部贡献致谢见 [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md)。
+外部贡献与设计参考见 [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md)。
 
 ---
 
@@ -235,7 +211,7 @@ git push origin main
 第三方依赖见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。请遵守各网盘服务条款与当地法规。
 
 [docker-pulls-shield]: https://img.shields.io/docker/pulls/ponphil/litepan?logo=docker&logoColor=white&style=flat-square
-[version-shield]: https://img.shields.io/badge/Version-v0.5.7--Beta-6C63FF?style=flat-square
+[version-shield]: https://img.shields.io/badge/Version-v1.1.0-6C63FF?style=flat-square
 [license-shield]: https://img.shields.io/badge/License-PolyForm%20NC-red?style=flat-square
 [docker-url]: https://hub.docker.com/r/ponphil/litepan
 [license-url]: ./LICENSE

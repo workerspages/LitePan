@@ -2,6 +2,8 @@ package settings
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -17,15 +19,32 @@ type Service struct {
 	byKey map[string]*Spec
 	cats  []Category
 
-	repo domain.ConfigRepository
-	log  *slog.Logger
-	mu   sync.RWMutex
-	vals map[string]string // 仅 DB 中存在的覆盖值
+	repo        domain.ConfigRepository
+	log         *slog.Logger
+	strmTokenMu sync.Mutex
+	mu          sync.RWMutex
+	vals        map[string]string // 仅 DB 中存在的覆盖值
+}
+
+type configBatchWriter interface {
+	SetMany(ctx context.Context, values map[string]string) error
 }
 
 // SetLogger 装配期注入 config 模块 logger；不调用则不记录变更日志。
 func (s *Service) SetLogger(log *slog.Logger) {
 	s.log = log
+}
+
+// Reload 在其它入口直接写配置仓储后刷新内存快照。
+func (s *Service) Reload(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, err := s.repo.All(ctx)
+	if err != nil {
+		return err
+	}
+	s.vals = all
+	return nil
 }
 
 // New 构造服务并加载一次 DB 覆盖值。
@@ -212,13 +231,32 @@ func (s *Service) update(ctx context.Context, in map[string]string, writeLog boo
 		}
 		normalized[k] = val
 	}
+	writes := make(map[string]string, len(normalized)+1)
 	for k, v := range normalized {
-		if err := s.repo.Set(ctx, k, v); err != nil {
-			return err
+		writes[k] = v
+	}
+	if next, ok := normalized[KeyStrmToken]; ok {
+		s.strmTokenMu.Lock()
+		defer s.strmTokenMu.Unlock()
+		if old := s.String(KeyStrmToken); old != "" && old != next {
+			s.addRetiredStrmToken(writes, old)
+		}
+	}
+	if len(writes) > 0 {
+		if writer, ok := s.repo.(configBatchWriter); ok {
+			if err := writer.SetMany(ctx, writes); err != nil {
+				return err
+			}
+		} else {
+			for k, v := range writes {
+				if err := s.repo.Set(ctx, k, v); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	s.mu.Lock()
-	for k, v := range normalized {
+	for k, v := range writes {
 		s.vals[k] = v
 	}
 	s.mu.Unlock()
@@ -244,6 +282,32 @@ func (s *Service) update(ctx context.Context, in map[string]string, writeLog boo
 		s.log.Info("系统设置已更新", "keys", strings.Join(keys, ", "), "count", len(keys))
 	}
 	return nil
+}
+
+// 旧 Key 只存摘要，用于判断 STRM 归属。
+const strmRetiredTokenHashes = "strm_retired_token_hashes"
+
+func (s *Service) IsRetiredStrmToken(token string) bool {
+	if s == nil || token == "" {
+		return false
+	}
+	hashes, _ := s.raw(strmRetiredTokenHashes)
+	return strings.Contains(" "+hashes+" ", " "+strmTokenDigest(token)+" ")
+}
+
+func (s *Service) addRetiredStrmToken(writes map[string]string, token string) {
+	hashes, _ := s.raw(strmRetiredTokenHashes)
+	digest := strmTokenDigest(token)
+	if strings.Contains(" "+hashes+" ", " "+digest+" ") {
+		return
+	}
+	hashes = strings.TrimSpace(hashes + " " + digest)
+	writes[strmRetiredTokenHashes] = hashes
+}
+
+func strmTokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // canonical 把存储值规范化为对外展示形式（应用 normalize / 收口范围）。

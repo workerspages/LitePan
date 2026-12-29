@@ -16,26 +16,26 @@ type CacheRetentionTask struct {
 	AccountName          string
 	ParentID             string
 	Path                 string
-	ScanDepth            int
-	ApiInterval          int
-	RefreshInterval      int
+	ScanDepth            int `gorm:"default:0"`
+	ApiInterval          int `gorm:"default:0"`
+	RefreshInterval      int `gorm:"default:0"`
 	Status               string
 	PausedReason         string
-	FileCount            int
+	FileCount            int `gorm:"default:0"`
 	LastRefresh          *time.Time
 	LastRefreshStatus    string
-	LastDurationMS       int
-	LastAPICalls         int
-	LastSkipCalls        int
-	LastScannedDirs      int
+	LastDurationMS       int `gorm:"default:0"`
+	LastAPICalls         int `gorm:"default:0"`
+	LastSkipCalls        int `gorm:"default:0"`
+	LastScannedDirs      int `gorm:"default:0"`
 	LastRunConfigFP      string
 	ErrorMessage         string
 	TimeWindowEnabled    bool
 	TimeStart            string
 	TimeEnd              string
 	IgnoreLargeScopeWarn bool
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	CreatedAt            time.Time `gorm:"default:CURRENT_TIMESTAMP"`
+	UpdatedAt            time.Time `gorm:"default:CURRENT_TIMESTAMP"`
 }
 
 type CacheRetentionTaskRepository interface {
@@ -53,9 +53,9 @@ type RetentionRunStats struct {
 	FileCount         int
 	LastRefresh       time.Time
 	LastRefreshStatus string
-	LastDurationMS    int
-	LastAPICalls      int
-	LastSkipCalls     int
+	LastDurationMS    int `gorm:"default:0"`
+	LastAPICalls      int `gorm:"default:0"`
+	LastSkipCalls     int `gorm:"default:0"`
 	LastScannedDirs   int
 	LastRunConfigFP   string
 	ErrorMessage      string

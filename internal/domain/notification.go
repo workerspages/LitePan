@@ -15,10 +15,10 @@ type Notification struct {
 	Category  string
 	Title     string
 	Message   string
-	AccountID int64
-	RefID     int64
-	IsRead    bool
-	CreatedAt time.Time
+	AccountID int64     `gorm:"not null;default:0"`
+	RefID     int64     `gorm:"not null;default:0"`
+	IsRead    bool      `gorm:"not null;default:false"`
+	CreatedAt time.Time `gorm:"not null;default:CURRENT_TIMESTAMP"`
 }
 
 func (Notification) TableName() string {

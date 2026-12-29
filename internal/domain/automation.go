@@ -12,13 +12,16 @@ const (
 
 	AutomationRunRunning = "running"
 	AutomationRunSuccess = "success"
+	AutomationRunPartial = "partial"
 	AutomationRunFailed  = "failed"
 
-	AutomationTriggerDaily           = "daily"
-	AutomationTriggerInterval        = "interval"
-	AutomationTriggerAdvanced        = "advanced"
-	AutomationTriggerWebhook         = "webhook"
-	AutomationTriggerOfflineDownload = "offline_download"
+	AutomationTriggerDaily             = "daily"
+	AutomationTriggerInterval          = "interval"
+	AutomationTriggerAdvanced          = "advanced"
+	AutomationTriggerWebhook           = "webhook"
+	AutomationTriggerOfflineDownload   = "offline_download"
+	AutomationTriggerOrganizeCompleted = "organize_completed"
+	AutomationTriggerStrmUpdated       = "strm_updated"
 
 	AutomationActionOrganize              = "organize"
 	AutomationActionStrm                  = "strm"
@@ -29,6 +32,7 @@ const (
 	AutomationActionEmbyCompleteMediaInfo = "emby_complete_media_info"
 	AutomationActionFnosScan              = "fnos_scan"
 	AutomationActionFnosRefreshMetadata   = "fnos_refresh_metadata"
+	AutomationActionFnosCompleteMediaInfo = "fnos_complete_media_info"
 
 	AutomationConditionAlways      = "always"
 	AutomationConditionPrevSuccess = "prev_success"
@@ -39,7 +43,7 @@ type AutomationRule struct {
 	ID             int64
 	Name           string
 	TriggerType    string
-	TriggerConfig  json.RawMessage
+	TriggerConfig  json.RawMessage `gorm:"column:trigger_config"`
 	Actions        json.RawMessage `gorm:"column:actions_json"`
 	Status         string
 	NextRunAt      time.Time
@@ -56,15 +60,17 @@ type AutomationRun struct {
 	TriggerSource string
 	Status        string
 	Message       string
-	Result        json.RawMessage
+	Result        json.RawMessage `gorm:"column:result_json;type:text"`
 	StartedAt     time.Time
 	FinishedAt    time.Time
-	CreatedAt     time.Time
+	CreatedAt     time.Time `gorm:"default:CURRENT_TIMESTAMP"`
 }
 
 type AutomationRuleRepository interface {
 	Create(ctx context.Context, rule *AutomationRule) (int64, error)
 	Update(ctx context.Context, rule *AutomationRule) error
+	UpdateSchedule(ctx context.Context, previous *AutomationRule, status string, nextRunAt time.Time) (bool, error)
+	UpdateLastRun(ctx context.Context, run *AutomationRun) error
 	Delete(ctx context.Context, id int64) error
 	Get(ctx context.Context, id int64) (*AutomationRule, error)
 	List(ctx context.Context, includePaused bool) ([]*AutomationRule, error)
@@ -73,6 +79,7 @@ type AutomationRuleRepository interface {
 type AutomationRunRepository interface {
 	Create(ctx context.Context, run *AutomationRun) (int64, error)
 	Update(ctx context.Context, run *AutomationRun) error
+	InterruptRunning(ctx context.Context, finishedAt time.Time, message string) error
 	List(ctx context.Context, ruleID int64, limit int) ([]*AutomationRun, error)
 	Clear(ctx context.Context) (int, error)
 }
