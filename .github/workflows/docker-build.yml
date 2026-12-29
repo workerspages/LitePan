@@ -8,8 +8,8 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
-      openlist_version:
-        description: 'OpenList 版本（默认 latest，也可填 v4.1.6 这类具体版本号）'
+      bridge_version:
+        description: 'BRIDGE 版本（默认 latest，也可填 v4.1.6 这类具体版本号）'
         required: false
         default: 'latest'
 
