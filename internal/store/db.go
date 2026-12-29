@@ -113,7 +113,6 @@ func (db *DB) Close() error {
 
 var onConflictRegex = regexp.MustCompile(`(?i)ON CONFLICT\([^)]+\)\s+DO UPDATE SET`)
 var excludedRegex = regexp.MustCompile(`(?i)excluded\.([a-zA-Z0-9_]+)`)
-var insertValuesRegex = regexp.MustCompile(`(?is)(INSERT\s+INTO\s+[^()]+\([^)]*\)\s*VALUES\s*\([^)]*\))\s+ON DUPLICATE KEY UPDATE`)
 
 // mysqlReservedIdent 匹配用作列名的 MySQL 保留字（key、recursive 等在 SQLite 下合法）。
 // 保持小写敏感：必须在 onConflictRegex 改写前执行，避免误伤改写后产生的
@@ -125,8 +124,9 @@ func adjustQuery(dialectorName, query string) string {
 		query = mysqlReservedIdent.ReplaceAllString(query, "`$1`")
 		query = onConflictRegex.ReplaceAllString(query, "ON DUPLICATE KEY UPDATE")
 		if strings.Contains(strings.ToUpper(query), "ON DUPLICATE KEY UPDATE") {
-			query = insertValuesRegex.ReplaceAllString(query, "$1 AS new_row ON DUPLICATE KEY UPDATE")
-			query = excludedRegex.ReplaceAllString(query, "new_row.$1")
+			// TiDB/MariaDB 不支持 MySQL 8.0.19+ 的行别名（AS new_row）语法，
+			// VALUES(col) 在 TiDB、MariaDB 与 MySQL 8.4/9（已弃用但可用）均可执行。
+			query = excludedRegex.ReplaceAllString(query, "VALUES($1)")
 		}
 	}
 	return query
