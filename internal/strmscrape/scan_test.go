@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"litepan/internal/mediaorganize/tmdb"
 	"litepan/internal/settings"
+	"litepan/internal/strm"
 )
 
 type scrapeSettingsRepo struct{ values map[string]string }
@@ -35,6 +38,10 @@ func newScrapeSettings(t *testing.T, values map[string]string) *settings.Service
 	return service
 }
 
+func scanWorks(root string) ([]workGroup, error) {
+	return Scope{}.scanWorks(root)
+}
+
 func TestGroupWorks_TVSeasonsCollapse(t *testing.T) {
 	root := t.TempDir()
 	show := filepath.Join(root, "三体 (2023)")
@@ -46,11 +53,10 @@ func TestGroupWorks_TVSeasonsCollapse(t *testing.T) {
 	mustWrite(t, filepath.Join(s1, "E02.strm"), "x")
 	mustWrite(t, filepath.Join(s2, "E01.strm"), "x")
 
-	entries, err := scanStrmFiles(root)
+	works, err := scanWorks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	works := groupWorks(root, entries)
 	if len(works) != 1 {
 		t.Fatalf("want 1 work, got %d", len(works))
 	}
@@ -231,7 +237,7 @@ func TestParseStrmSeasonEpisode(t *testing.T) {
 func TestWriteSeasonAndEpisodeNFO(t *testing.T) {
 	root := t.TempDir()
 	seasonNFO := filepath.Join(root, "season.nfo")
-	if err := writeSeasonNFO(seasonNFO, 1, "第一季", "简介", "2023-01-01"); err != nil {
+	if err := scrapeWrites(nil).writeSeasonNFO(seasonNFO, 1, "第一季", "简介", "2023-01-01"); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(seasonNFO)
@@ -243,7 +249,7 @@ func TestWriteSeasonAndEpisodeNFO(t *testing.T) {
 		t.Fatalf("season nfo unexpected: %s", text)
 	}
 	epNFO := filepath.Join(root, "Show.S01E01.nfo")
-	if err := writeEpisodeNFO(epNFO, "开端", "三体", "本集简介", "2023-01-15", "123", 1, 1); err != nil {
+	if err := scrapeWrites(nil).writeEpisodeNFO(epNFO, "开端", "三体", "本集简介", "2023-01-15", "123", 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	body, err = os.ReadFile(epNFO)
@@ -279,6 +285,73 @@ func TestWriteMatchedPropagatesTVExtrasError(t *testing.T) {
 	}, true, true)
 	if err == nil || !strings.Contains(err.Error(), "补写季/集元数据失败") {
 		t.Fatalf("季集补写失败必须向上返回，实际 err=%v", err)
+	}
+}
+
+func TestWriteMatchedReusesSuccessfulTVSeasonData(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		failSummary, failDetail   bool
+		summaryCalls, detailCalls int32
+		wantEpisodes              int
+	}{
+		{name: "成功响应每季只请求一次", summaryCalls: 1, detailCalls: 1, wantEpisodes: 1},
+		{name: "季列表出错后写入阶段重新请求", failSummary: true, summaryCalls: 2, detailCalls: 1, wantEpisodes: 7},
+		{name: "季详情出错后写入阶段重新请求", failDetail: true, summaryCalls: 1, detailCalls: 2, wantEpisodes: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var summaries, details atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/3/tv/123":
+					if summaries.Add(1) == 1 && tc.failSummary {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					_, _ = fmt.Fprint(w, `{"seasons":[{"season_number":1,"episode_count":2,"poster_path":"/season.jpg"}]}`)
+				case "/3/tv/123/season/1":
+					if details.Add(1) == 1 && tc.failDetail {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					_, _ = fmt.Fprint(w, `{"name":"第一季","poster_path":"/season.jpg","episodes":[{"episode_number":1,"name":"开端","episode_type":"finale"}]}`)
+				case "/t/p/original/season.jpg":
+					_, _ = fmt.Fprint(w, "image")
+				default:
+					t.Errorf("意外的刮削请求 %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			root := t.TempDir()
+			show := filepath.Join(root, "三体 (2023)")
+			season := filepath.Join(show, "Season 01")
+			mustMkdir(t, season)
+			mustWrite(t, filepath.Join(season, "三体.S01E01.strm"), "x")
+			works, err := scanWorks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := &Service{}
+			client := tmdb.NewClient(tmdb.Options{APIKey: "test-key", APIBaseHost: server.URL, ImageBaseHost: server.URL})
+			episodes, err := svc.writeMatchedOpts(t.Context(), client, works[0], tmdbInfo{
+				TMDBID: "123", Title: "三体", MediaType: MediaTypeTV, EpisodeCount: 7,
+			}, true, true)
+			if err != nil || episodes != tc.wantEpisodes || summaries.Load() != tc.summaryCalls || details.Load() != tc.detailCalls {
+				t.Fatalf("集数=%d 季列表请求=%d 季详情请求=%d 错误=%v", episodes, summaries.Load(), details.Load(), err)
+			}
+			for _, path := range []string{
+				filepath.Join(show, "season01-poster.jpg"), filepath.Join(season, "poster.jpg"),
+				filepath.Join(season, "season.nfo"), filepath.Join(season, "三体.S01E01.nfo"),
+			} {
+				if !fileExists(path) {
+					t.Errorf("缺少刮削产物 %s", path)
+				}
+			}
+			if fileExists(filepath.Join(season, "三体.S01E01-thumb.jpg")) {
+				t.Error("TMDB 无缩略图路径时不应生成缩略图")
+			}
+		})
 	}
 }
 
@@ -575,15 +648,18 @@ func TestClearScrapedMetadataByType(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := works[0]
-	if err := clearScrapedMetadata(g); err != nil {
+	g.taskID = 1
+	svc := New(Options{DataDir: t.TempDir()})
+	registerTestArtifacts(t, svc, g.taskID, g.relKey, g.absDir, ownedNFO, ownedPoster)
+	if err := svc.clearScrapedMetadata(t.Context(), g); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{ownedNFO, ownedPoster, userPoster} {
+	for _, path := range []string{ownedNFO, ownedPoster} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("元数据未清理：%s", path)
 		}
 	}
-	for _, path := range []string{strmPath, subtitle} {
+	for _, path := range []string{strmPath, subtitle, userPoster} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("非元数据不应被清理：%s: %v", path, err)
 		}
@@ -805,5 +881,53 @@ func mustWrite(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStopMarksProgressCanceledWhenRunReturnsNil(t *testing.T) {
+	s := New(Options{Strm: strm.NewService(strm.ServiceOptions{})})
+	started := make(chan struct{})
+	if err := s.startAsyncOperation(1, 0, "准备刮削", "刮削完成", "STRM 刮削失败", func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	s.Stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		progress := s.GetProgress()
+		if !progress.Running {
+			if s.strm.IsTaskFileOperationBusy(1) || !s.operationMu.TryLock() {
+				t.Fatal("进度完成时任务仍被占用")
+			}
+			s.operationMu.Unlock()
+			if !progress.Canceled {
+				t.Fatal("用户停止后即使 run 返回 nil，也应标记 Canceled")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("等待刮削停止超时")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestCanceledSeasonDoesNotOverwriteNFO(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "S01E01.nfo")
+	mustWrite(t, path, "原内容")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out := scrapeOutput{writes: scrapeWrites{}}
+	err := out.writeSeasonEpisodes(ctx, nil, "系列", 1, []tmdbEpisodeDetail{{EpisodeNumber: 1}}, map[[2]int]string{{1, 1}: filepath.Join(dir, "S01E01.strm")}, true, 0)
+	if err != context.Canceled {
+		t.Fatalf("取消结果 %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "原内容" {
+		t.Fatalf("取消后仍写入 NFO：%q %v", data, err)
 	}
 }

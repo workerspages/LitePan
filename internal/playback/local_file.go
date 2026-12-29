@@ -1,10 +1,8 @@
 package playback
 
 import (
-	"mime"
 	"net/http"
 	"os"
-	"path"
 	"strings"
 )
 
@@ -24,21 +22,19 @@ func (s *Service) serveLocalFile(w http.ResponseWriter, r *http.Request, res Res
 		size = res.File.Size
 	}
 	modTime := info.ModTime()
-	if !res.File.ModTime.IsZero() {
-		modTime = res.File.ModTime
-	}
 
 	name := strings.TrimSpace(fileName)
 	if name == "" {
 		name = info.Name()
 	}
-	ctype := mime.TypeByExtension(path.Ext(name))
-	if ctype == "" {
-		ctype = "application/octet-stream"
-	}
+	ctype := contentTypeForName(name)
 	inline := intent.Inline && isInlinePreviewType(ctype)
 	w.Header().Set("Content-Disposition", contentDisposition(name, inline))
 
-	serveContent(w, r, f, res.File.ID, name, modTime, size)
+	etag := intent.ETag
+	if etag == "" {
+		etag = stableETag(res.File.ID, size, modTime)
+	}
+	serveContent(w, r, f, etag, name, size, modTime)
 	return nil
 }

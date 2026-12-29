@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"litepan/internal/core/driverexec"
 	"litepan/internal/domain"
 	"litepan/internal/driver"
+	"litepan/internal/driver/uploadutil"
 	"litepan/internal/eventbus"
 	"litepan/internal/file"
 	"litepan/internal/playback"
@@ -26,6 +28,7 @@ type fakeDeleterDriver struct {
 	listed   map[string][]domain.FileItem
 	failIDs  map[string]error // 命中其中任一 ID 时 DeleteFiles 返回错误（nil 则全部成功）
 	listErrs map[string]error // 按 parent 返回 List 错误（可选）
+	onList   func(string)
 }
 
 func (d *fakeDeleterDriver) Config() driver.Config      { return driver.Config{Name: "x"} }
@@ -34,6 +37,9 @@ func (d *fakeDeleterDriver) Init(context.Context) error { return nil }
 func (d *fakeDeleterDriver) Drop(context.Context) error { return nil }
 func (d *fakeDeleterDriver) Ping(context.Context) error { return nil }
 func (d *fakeDeleterDriver) ListFiles(_ context.Context, parentID string) ([]domain.FileItem, error) {
+	if d.onList != nil {
+		d.onList(parentID)
+	}
 	if err := d.listErrs[parentID]; err != nil {
 		return nil, err
 	}
@@ -76,6 +82,120 @@ func (d *fakeDeleterDriver) DeleteFiles(_ context.Context, ids []string) error {
 type fakeProvider struct{ drv driver.Driver }
 
 func (p fakeProvider) Get(context.Context, int64) (driver.Driver, error) { return p.drv, nil }
+
+type cleanupUploadTempDriver struct {
+	fakeDeleterDriver
+	cleanupCalls int
+	cleanupState map[string]any
+	cleanupErr   error
+}
+
+func (d *cleanupUploadTempDriver) CleanupUploadState(_ context.Context, state map[string]any) error {
+	d.cleanupCalls++
+	d.cleanupState = state
+	return d.cleanupErr
+}
+
+func TestDeleteTaskCleansUploadTempState(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "cleanup-temp"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled, TargetPath: "dir"},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp", "parent_id": "dir"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); err != nil || !ok {
+		t.Fatalf("删除任务失败：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 || drv.cleanupState["temp_path"] != "dir/.upload-temp" {
+		t.Fatalf("删除任务应调用驱动的临时文件清理能力：calls=%d state=%#v", drv.cleanupCalls, drv.cleanupState)
+	}
+	if _, ok := m.Get(t.Context(), id); ok {
+		t.Fatal("任务记录应已删除")
+	}
+}
+
+func TestDeleteTaskKeepsTaskWhenCleanupFails(t *testing.T) {
+	drv := &cleanupUploadTempDriver{cleanupErr: errors.New("临时文件正在占用")}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "cleanup-retry"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err == nil {
+		t.Fatalf("清理失败时应返回错误：ok=%v err=%v", ok, err)
+	}
+	if _, ok := m.Get(t.Context(), id); !ok {
+		t.Fatal("临时状态清理失败时任务必须保留，供用户重试")
+	}
+	drv.cleanupErr = nil
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("清理恢复后重试删除应成功：ok=%v err=%v", ok, err)
+	}
+	if _, ok := m.Get(t.Context(), id); ok {
+		t.Fatal("清理成功后应移除任务")
+	}
+}
+
+type maintenanceOnlyProvider struct{ drv driver.Driver }
+
+func (maintenanceOnlyProvider) Get(context.Context, int64) (driver.Driver, error) {
+	return nil, domain.Errorf(domain.CodeValidation, "账号已停用")
+}
+
+func (p maintenanceOnlyProvider) GetForMaintenance(context.Context, int64) (driver.Driver, error) {
+	return p.drv, nil
+}
+
+func TestDeleteTaskCleansUploadTempStateForInactiveAccount(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(maintenanceOnlyProvider{drv: drv}, nil)})
+	const id = "cleanup-inactive"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("停用账号也应在账号删除前清理临时状态：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("应调用一次临时状态清理：calls=%d", drv.cleanupCalls)
+	}
+}
+
+func TestPrepareAccountUploadCleanupKeepsTaskForTransaction(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "account-preclean"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if err := m.PrepareAccountUploadCleanup(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("前置阶段应清理临时状态：calls=%d", drv.cleanupCalls)
+	}
+	if _, ok := m.Get(t.Context(), id); !ok {
+		t.Fatal("前置阶段不能删除任务，否则账号删库失败会留下部分状态")
+	}
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("删库成功后应正常移除任务：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("已清理的临时状态不应重复调用：calls=%d", drv.cleanupCalls)
+	}
+}
 
 type fakeUploadAccounts struct{}
 
@@ -204,6 +324,7 @@ type priorityCrossTransferDriver struct {
 type rangeDownloadDriver struct {
 	serverURL string
 	size      int64
+	modTime   time.Time
 }
 
 func (d *blockingCrossTransferDriver) Config() driver.Config      { return driver.Config{Name: "mock"} }
@@ -305,6 +426,10 @@ func (d *rangeDownloadDriver) ResolveDownload(context.Context, driver.DownloadRe
 	return &domain.DownloadInfo{URL: d.serverURL, Size: d.size}, nil
 }
 
+func (d *rangeDownloadDriver) GetFileInfo(context.Context, string) (*domain.FileItem, error) {
+	return &domain.FileItem{ID: "source", Name: "file.bin", Size: d.size, ModTime: d.modTime}, nil
+}
+
 // chunkedRangeDownloadDriver 返回分片参数（1MB × 4 并发），用于验证跨盘分片并发下载路径。
 type chunkedRangeDownloadDriver struct {
 	rangeDownloadDriver
@@ -366,8 +491,10 @@ func TestDeleteUploadedFilePublishesMutation(t *testing.T) {
 	got := make(chan eventbus.FileMutated, 1)
 	eventbus.Subscribe(bus, func(_ context.Context, e eventbus.FileMutated) { got <- e })
 
+	exec := driverexec.New(fakeProvider{drv: &fakeDeleterDriver{}}, nil)
 	m := NewManager(Options{
-		Exec:    driverexec.New(fakeProvider{drv: &fakeDeleterDriver{}}, nil),
+		Exec:    exec,
+		Files:   file.NewService(exec, nil, nil, bus, nil, nil),
 		Bus:     bus,
 		DataDir: t.TempDir(),
 	})
@@ -402,8 +529,10 @@ func TestDeleteUploadedFilePublishesMutation(t *testing.T) {
 }
 
 func TestDeleteUploadedFileFailureKeepsTask(t *testing.T) {
+	exec := driverexec.New(fakeProvider{drv: &failingDeleterDriver{}}, nil)
 	m := NewManager(Options{
-		Exec:    driverexec.New(fakeProvider{drv: &failingDeleterDriver{}}, nil),
+		Exec:    exec,
+		Files:   file.NewService(exec, nil, nil, nil, nil, nil),
 		DataDir: t.TempDir(),
 	})
 
@@ -430,6 +559,21 @@ func TestDeleteUploadedFileFailureKeepsTask(t *testing.T) {
 	m.mu.Unlock()
 	if !stillThere {
 		t.Fatal("task removed before cloud delete succeeded")
+	}
+}
+
+func TestDeleteWithoutFileServiceKeepsUploadedTask(t *testing.T) {
+	m := NewManager(Options{DataDir: t.TempDir()})
+	m.tasks["task"] = &taskState{Task: Task{TaskID: "task", Status: StatusSuccess, Result: map[string]any{"file_id": "file"}}}
+	if found, err := m.Delete(t.Context(), "task", true); !found || err == nil {
+		t.Fatalf("缺失文件服务仍删除成功: %v, %v", found, err)
+	}
+	result := m.BatchDelete(t.Context(), []string{"task"}, true, false)
+	if !slices.Equal(result.FailedTaskIDs, []string{"task"}) {
+		t.Fatalf("批删应保留失败任务: %+v", result)
+	}
+	if found, err := m.Delete(t.Context(), "task", false); !found || err != nil {
+		t.Fatalf("仅移除任务不依赖文件服务: %v, %v", found, err)
 	}
 }
 
@@ -475,6 +619,37 @@ func TestBatchDeleteOwnedFolderRemovesBatchRootOnce(t *testing.T) {
 	}
 }
 
+func TestBatchDeletePreservesPathIDs(t *testing.T) {
+	const parent, root, fileID = "/媒体 ", "/媒体 /电影 ", "/媒体 /电影 /正片.mkv "
+	for _, tc := range []struct {
+		name       string
+		deleteRoot bool
+		want       string
+	}{
+		{"逐文件", false, fileID},
+		{"整目录", true, root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv := &fakeDeleterDriver{listed: map[string][]domain.FileItem{
+				parent: {{ID: root, Name: "电影 ", IsDir: true}, {ID: "/媒体 /电影", Name: "电影", IsDir: true}},
+				"/媒体":  {{ID: "/媒体 /电影", Name: "电影", IsDir: true}},
+			}}
+			exec := driverexec.New(fakeProvider{drv: drv}, nil)
+			m := NewManager(Options{Exec: exec, Files: file.NewService(exec, nil, nil, nil, nil, nil), DataDir: t.TempDir()})
+			m.mu.Lock()
+			st := m.newTaskStateLocked(CreateParams{AccountID: 7, TargetPath: root, BatchID: "batch", BatchName: "电影 ", BatchRootID: root, BatchRootParentID: parent, BatchRootOwned: true})
+			st.Status = StatusSuccess
+			st.Result["file_id"] = fileID
+			m.addTaskLocked(st)
+			m.mu.Unlock()
+			result := m.BatchDelete(t.Context(), []string{st.TaskID}, true, tc.deleteRoot)
+			if len(result.DeletedTaskIDs) != 1 || len(drv.deleted) != 1 || !slices.Equal(drv.deleted[0], []string{tc.want}) {
+				t.Fatalf("删除必须保留完整路径，实际请求 %q，结果 %+v", drv.deleted, result)
+			}
+		})
+	}
+}
+
 func TestBatchDeletePartialFolderFallsBackToFiles(t *testing.T) {
 	drv := &fakeDeleterDriver{}
 	exec := driverexec.New(fakeProvider{drv: drv}, nil)
@@ -508,7 +683,7 @@ func TestBatchDeletePartialFolderFallsBackToFiles(t *testing.T) {
 	if len(result.FailedTaskIDs) != 0 || len(result.DeletedTaskIDs) != 1 {
 		t.Fatalf("batch delete result = %+v", result)
 	}
-	if len(drv.deleted) == 0 || len(drv.deleted[0]) != 1 || drv.deleted[0][0] != "task1-file" {
+	if len(drv.deleted) != 1 || !slices.Equal(drv.deleted[0], []string{"task1-file"}) {
 		t.Fatalf("deleted calls = %#v, partial batch must delete selected file only", drv.deleted)
 	}
 }
@@ -539,8 +714,84 @@ func TestBatchDeleteUnconfirmedFolderFallsBackToFiles(t *testing.T) {
 	if len(result.FailedTaskIDs) != 0 || len(result.DeletedTaskIDs) != 1 {
 		t.Fatalf("batch delete result = %+v", result)
 	}
-	if len(drv.deleted) == 0 || len(drv.deleted[0]) != 1 || drv.deleted[0][0] != "uploaded-file" {
+	if len(drv.deleted) != 1 || !slices.Equal(drv.deleted[0], []string{"uploaded-file"}) {
 		t.Fatalf("deleted calls = %#v, unconfirmed root must fall back to uploaded file", drv.deleted)
+	}
+}
+
+func TestBatchDeleteKeepsExistingTargetFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files bool
+		root  bool
+		owned bool
+	}{
+		{name: "只移除任务记录", root: true, owned: true},
+		{name: "逐文件删除", files: true, owned: true},
+		{name: "完整选中但复用了已有目录", files: true, root: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv := &fakeDeleterDriver{listed: map[string][]domain.FileItem{
+				"parent": {{ID: "existing", Name: "folder", IsDir: true}},
+			}}
+			exec := driverexec.New(fakeProvider{drv: drv}, nil)
+			m := NewManager(Options{Exec: exec, Files: file.NewService(exec, nil, nil, nil, nil, nil), DataDir: t.TempDir()})
+			m.tasks["selected"] = &taskState{Task: Task{
+				TaskID: "selected", BatchID: "batch", BatchName: "folder",
+				AccountID: 7, Status: StatusSuccess, TargetPath: "existing",
+				Result: map[string]any{
+					"file_id": "file", "batch_root_id": "existing",
+					"batch_root_parent_id": "parent", "batch_root_owned": tc.owned,
+				},
+			}}
+
+			result := m.BatchDelete(t.Context(), []string{"", " selected ", "selected", "missing"}, tc.files, tc.root)
+			if !slices.Equal(result.DeletedTaskIDs, []string{"selected"}) || !slices.Equal(result.MissingTaskIDs, []string{"missing"}) || len(result.FailedTaskIDs) != 0 {
+				t.Fatalf("删除结果不正确：%+v", result)
+			}
+			if tc.files {
+				if len(drv.deleted) != 1 || !slices.Equal(drv.deleted[0], []string{"file"}) {
+					t.Fatalf("只应删除选中的文件，实际调用：%v", drv.deleted)
+				}
+			} else if len(drv.deleted) != 0 {
+				t.Fatalf("只移除记录时不应删除网盘文件，实际调用：%v", drv.deleted)
+			}
+		})
+	}
+}
+
+func TestBatchDeleteRechecksSelectionAfterListingBatchRoot(t *testing.T) {
+	drv := &fakeDeleterDriver{listed: map[string][]domain.FileItem{
+		"parent": {{ID: "root", Name: "folder", IsDir: true}},
+	}}
+	exec := driverexec.New(fakeProvider{drv: drv}, nil)
+	m := NewManager(Options{Exec: exec, Files: file.NewService(exec, nil, nil, nil, nil, nil), DataDir: t.TempDir()})
+	m.tasks["selected"] = &taskState{Task: Task{
+		TaskID: "selected", BatchID: "batch", BatchName: "folder",
+		AccountID: 7, Status: StatusSuccess, TargetPath: "root",
+		Result: map[string]any{
+			"file_id": "file", "batch_root_id": "root",
+			"batch_root_parent_id": "parent", "batch_root_owned": true,
+		},
+	}}
+	var added string
+	drv.onList = func(parentID string) {
+		if parentID != "parent" {
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		task := m.newTaskStateLocked(CreateParams{BatchID: "batch", AccountID: 7, TargetPath: "root"})
+		m.addTaskLocked(task)
+		added = task.TaskID
+	}
+
+	result := m.BatchDelete(t.Context(), []string{"selected"}, true, true)
+	if !slices.Equal(result.DeletedTaskIDs, []string{"selected"}) || len(result.FailedTaskIDs) != 0 {
+		t.Fatalf("删除结果不正确：%+v", result)
+	}
+	if _, found := m.Get(t.Context(), added); !found || len(drv.deleted) != 1 || !slices.Equal(drv.deleted[0], []string{"file"}) {
+		t.Fatalf("批次新增任务时应保留目录，实际删除调用：%v", drv.deleted)
 	}
 }
 
@@ -586,6 +837,18 @@ func TestBatchDeletePausedFolderDoesNotDeleteBatchRoot(t *testing.T) {
 	}
 	if len(drv.deleted) != 0 {
 		t.Fatalf("paused batch deleted root: %#v", drv.deleted)
+	}
+}
+
+func TestResumedProgressNumericTypes(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  int64
+	}{{int64(4), 4}, {int(4), 4}, {float64(4.9), 4}, {"4", 0}} {
+		progress, uploaded := resumedProgress(&taskState{resumeData: map[string]any{"uploaded_bytes": tc.value, "progress": "10"}})
+		if uploaded != tc.want || progress != 0 {
+			t.Errorf("断点值 %#v (%T)：uploaded=%d progress=%d", tc.value, tc.value, uploaded, progress)
+		}
 	}
 }
 
@@ -668,7 +931,7 @@ func TestResumeWaitsForPreviousRunAndReusesCheckpoint(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("继续上传未启动")
 	}
-	if uploaded, ok := mapInt64(state["uploaded_bytes"]); !ok || uploaded != 4 {
+	if uploaded, ok := uploadutil.MapInt64(state["uploaded_bytes"]); !ok || uploaded != 4 {
 		t.Fatalf("resume uploaded_bytes=%v want 4", state["uploaded_bytes"])
 	}
 	parts, ok := state["completed_slices"].([]any)
@@ -1249,7 +1512,7 @@ func TestCrossTransferDownloadRecoversFromInvalidResumeResponse(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			drv := &rangeDownloadDriver{serverURL: server.URL, size: 6}
+			drv := &rangeDownloadDriver{serverURL: server.URL, size: 8}
 			exec := driverexec.New(fakeProvider{drv: drv}, nil)
 			m := NewManager(Options{
 				Exec:     exec,
@@ -1269,7 +1532,7 @@ func TestCrossTransferDownloadRecoversFromInvalidResumeResponse(t *testing.T) {
 					TargetPath:      "target-folder",
 					Status:          StatusPending,
 					Phase:           PhaseDownloading,
-					TotalBytes:      6,
+					TotalBytes:      8,
 				},
 				localPath: localPath,
 			}
@@ -1289,7 +1552,7 @@ func TestCrossTransferDownloadRecoversFromInvalidResumeResponse(t *testing.T) {
 				t.Fatalf("local content=%q want abcdef", got)
 			}
 			task, ok := m.Get(context.Background(), taskID)
-			if !ok || task.Status != StatusPending || task.Phase != PhaseUploading || task.DownloadedBytes != 6 {
+			if !ok || task.Status != StatusPending || task.Phase != PhaseUploading || task.DownloadedBytes != 6 || task.TotalBytes != 6 {
 				t.Fatalf("task=%+v ok=%v", task, ok)
 			}
 		})
@@ -1297,14 +1560,24 @@ func TestCrossTransferDownloadRecoversFromInvalidResumeResponse(t *testing.T) {
 }
 
 func TestCrossTransferDownloadRejectsTruncatedBody(t *testing.T) {
+	t.Run("缺少响应长度", func(t *testing.T) { testCrossTransferTruncatedBody(t, 6, "chunked") })
+	t.Run("已写字节数恰好等于旧大小", func(t *testing.T) { testCrossTransferTruncatedBody(t, 3, "6") })
+}
+
+func testCrossTransferTruncatedBody(t *testing.T, metadataSize int64, responseLength string) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Transfer-Encoding", "chunked")
+		if responseLength == "chunked" {
+			w.Header().Set("Transfer-Encoding", "chunked")
+		} else {
+			w.Header().Set("Content-Length", responseLength)
+		}
 		_, _ = w.Write([]byte("abc"))
 	}))
 	defer server.Close()
 
 	localPath := filepath.Join(t.TempDir(), "cross_transfer", "task.bin")
-	drv := &rangeDownloadDriver{serverURL: server.URL, size: 6}
+	drv := &rangeDownloadDriver{serverURL: server.URL, size: metadataSize}
 	exec := driverexec.New(fakeProvider{drv: drv}, nil)
 	m := NewManager(Options{
 		Exec:     exec,
@@ -1324,7 +1597,7 @@ func TestCrossTransferDownloadRejectsTruncatedBody(t *testing.T) {
 			TargetPath:      "target-folder",
 			Status:          StatusPending,
 			Phase:           PhaseDownloading,
-			TotalBytes:      6,
+			TotalBytes:      metadataSize,
 		},
 		localPath: localPath,
 	}
@@ -1336,6 +1609,9 @@ func TestCrossTransferDownloadRejectsTruncatedBody(t *testing.T) {
 	task, ok := m.Get(context.Background(), taskID)
 	if !ok || task.Status != StatusFailed || task.Phase != PhaseDownloading {
 		t.Fatalf("task=%+v ok=%v", task, ok)
+	}
+	if offset, err := crossTransferResumeOffset(localPath); err != nil || offset != 0 {
+		t.Fatalf("截断的整流响应不应留下可恢复断点：offset=%d err=%v", offset, err)
 	}
 }
 
