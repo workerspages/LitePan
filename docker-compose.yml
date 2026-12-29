@@ -5,18 +5,19 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-      # 内置 Magnet 的 TCP/uTP/DHT 监听端口；若在后台修改，需同步调整映射
+      # 需要磁力/BT 功能再保留下面两行，不用可以删
       - "42069:42069/tcp"
       - "42069:42069/udp"
     environment:
       - TZ=Asia/Shanghai
+      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
+      # 关键：让 OpenList 的 SQLite 也存进 /app/data
+      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+      # 不要填 LITEPAN_DB_DRIVER / LITEPAN_DB_DSN，默认就是 SQLite
     volumes:
       - ./data:/app/data
       - ./strm:/app/strm
       - ./mounts:/app/mounts:shared
-
-      # 可选：将 FUSE 读缓存单独映射，建议放到更快的磁盘
-      # - ./fuse_read_cache:/app/data/fuse_read_cache
     devices:
       - /dev/fuse:/dev/fuse
     pid: "host"
