@@ -19,6 +19,9 @@ func seedSidecarOpenListAccount(ctx context.Context, st *store.Store) (bool, err
 	if password == "" {
 		return false, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("OPENLIST_ENABLED")), "false") {
+		return false, nil
+	}
 	if v, ok := os.LookupEnv("LITEPAN_OPENLIST_PROXY_TARGET"); ok && strings.TrimSpace(v) == "" {
 		return false, nil
 	}
