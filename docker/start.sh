@@ -1,12 +1,18 @@
 #!/bin/sh
 # LitePan + 存储桥接 sidecar 一体化启动脚本（单容器、零 Volume 部署）
 #
-# 正常模式：桥接服务跑在 127.0.0.1:$OPENLIST_PORT（默认 5244）的 /OpenList
-#   子路径下；LitePan 占公网根路径，并把 /OpenList 常驻反向代理到 sidecar，
-#   无需再来回切换变量。LitePan 驱动连本机地址时自动补 /OpenList。
-# SETUP 模式（OPENLIST_SETUP_MODE=true）：仅作救援兼容，只启动桥接服务并
-#   监听 0.0.0.0:$PORT 根路径；日常配置直接用公网 /OpenList 即可。
+# 正常模式：桥接服务跑在 127.0.0.1:$OPENLIST_PORT（默认 5244）的 /bridge
+#   子路径下；LitePan 占公网根路径，并把 /bridge 常驻反向代理到 sidecar，
+#   无需再来回切换变量。LitePan 驱动连本机地址时自动补 /bridge。
+# SETUP 模式（LP_BRIDGE_SETUP_MODE=true）：仅作救援兼容，只启动桥接服务并
+#   监听 0.0.0.0:$PORT 根路径；日常配置直接用公网 /bridge 即可。
 set -eu
+
+# 中性环境变量别名：LP_BRIDGE_* 优先，旧 OPENLIST_* 仍兼容
+for _v in ENABLED PORT DATA_DIR DB_DSN SETUP_MODE ADMIN_PASSWORD; do
+  eval "_new=\${LP_BRIDGE_$_v:-}"
+  if [ -n "$_new" ]; then eval "OPENLIST_$_v=\$_new"; export "OPENLIST_$_v"; fi
+done
 
 OL_BIN=/app/lp-bridge
 OL_DATA="${OPENLIST_DATA_DIR:-/app/lp-bridge-data}"
@@ -24,7 +30,7 @@ OL_DB_DSN="${OPENLIST_DB_DSN:-}"
 case "$OL_DB_DSN" in
   *@*/*) ;;
   "") ;;
-  *) echo "[start.sh] WARN: OPENLIST_DB_DSN 的值不像合法 DSN（长度=${#OL_DB_DSN}），已忽略"; OL_DB_DSN="" ;;
+  *) echo "[start.sh] WARN: 桥接服务 DSN 的值不像合法 DSN（长度=${#OL_DB_DSN}），已忽略"; OL_DB_DSN="" ;;
 esac
 if [ -z "$OL_DB_DSN" ] && [ "${LITEPAN_DB_DRIVER:-sqlite}" = "mysql" ] && [ -n "${LITEPAN_DB_DSN:-}" ]; then
   OL_DB_DSN="$LITEPAN_DB_DSN"
@@ -34,7 +40,7 @@ if [ -n "$OL_DB_DSN" ]; then
   export OPENLIST_DB_TYPE=mysql
   export OPENLIST_DB_DSN="$OL_DB_DSN"
   export OPENLIST_DB_TABLE_PREFIX=openlist_
-  echo "[start.sh] 桥接服务数据库：mysql（与 LitePan 共用，表前缀 openlist_）"
+  echo "[start.sh] 桥接服务数据库：mysql（与 LitePan 共用，共用数据库）"
 else
   echo "[start.sh] WARN: 未配置 MySQL，桥接服务使用容器内 sqlite；注意重部署后数据会丢失"
 fi
@@ -47,7 +53,7 @@ if [ "$SETUP_MODE" = "true" ]; then
 else
   LISTEN_ADDR="127.0.0.1"
   LISTEN_PORT="$OL_PORT"
-  SITE_URL="http://127.0.0.1:$OL_PORT/OpenList"
+  SITE_URL="http://127.0.0.1:$OL_PORT/bridge"
 fi
 
 # 每次启动重写 config.json，保证配置始终生效；site_url 的路径决定子路径挂载
@@ -76,14 +82,14 @@ if [ "$SETUP_MODE" = "true" ]; then
 fi
 
 if [ "${OPENLIST_ENABLED:-true}" != "true" ]; then
-  echo "[start.sh] OPENLIST_ENABLED=false，跳过桥接服务，直接启动 LitePan（/OpenList 返回 503）"
+  echo "[start.sh] 桥接服务已禁用，跳过，直接启动 LitePan（/bridge 返回 503）"
   export LITEPAN_OPENLIST_PROXY_TARGET=""
   export LITEPAN_OPENLIST_BASE_PATH=""
   exec /app/litepan
 fi
 
 export LITEPAN_OPENLIST_PROXY_TARGET="http://127.0.0.1:$OL_PORT"
-export LITEPAN_OPENLIST_BASE_PATH="/OpenList"
+export LITEPAN_OPENLIST_BASE_PATH="/bridge"
 
 "$OL_BIN" --data "$OL_DATA" --log-std server >> /app/data/log/lp-bridge.log 2>&1 &
 echo "[start.sh] 等待桥接服务就绪（127.0.0.1:$OL_PORT）…"
@@ -91,7 +97,7 @@ echo "[start.sh] 等待桥接服务就绪（127.0.0.1:$OL_PORT）…"
 # 等待端口就绪（最多 60 秒）；超时则把日志尾部打到 stdout，方便在 Railway 日志里直接看到真实错误
 OK=0
 for i in $(seq 1 60); do
-  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$OL_PORT/OpenList/"; then
+  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$OL_PORT/bridge/"; then
     OK=1
     break
   fi
@@ -99,7 +105,7 @@ for i in $(seq 1 60); do
 done
 
 if [ "$OK" = "1" ]; then
-  echo "[start.sh] 桥接服务 sidecar 就绪（127.0.0.1:$OL_PORT/OpenList，公网经 LitePan 的 /OpenList 访问）"
+  echo "[start.sh] 桥接服务 sidecar 就绪（127.0.0.1:$OL_PORT/bridge，公网经 LitePan 的 /bridge 访问）"
 else
   echo "[start.sh] ERROR: 桥接服务 60 秒内未就绪，以下是它的日志尾部："
   tail -n 60 /app/data/log/lp-bridge.log || true

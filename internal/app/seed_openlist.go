@@ -15,7 +15,10 @@ import (
 // 仅当设置了 OPENLIST_ADMIN_PASSWORD 且未禁用 sidecar 时执行；
 // 用 configs 标记保证只种一次，用户删掉账号后重启不会再加回来。
 func seedSidecarOpenListAccount(ctx context.Context, st *store.Store) (bool, error) {
-	password := os.Getenv("OPENLIST_ADMIN_PASSWORD")
+	password := os.Getenv("LP_BRIDGE_ADMIN_PASSWORD")
+	if password == "" {
+		password = os.Getenv("OPENLIST_ADMIN_PASSWORD")
+	}
 	if password == "" {
 		return false, nil
 	}
@@ -52,7 +55,7 @@ func seedSidecarOpenListAccount(ctx context.Context, st *store.Store) (bool, err
 		return false, err
 	}
 	if _, err := st.Accounts.Create(ctx, &domain.Account{
-		Name: "OpenList", DriverType: "openlist", Config: string(cfg), IsActive: true,
+		Name: "桥接服务", DriverType: "openlist", Config: string(cfg), IsActive: true,
 	}); err != nil {
 		return false, err
 	}

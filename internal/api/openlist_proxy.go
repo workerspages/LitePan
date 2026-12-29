@@ -11,7 +11,7 @@ import (
 // 本分支（litepan-openlist）把 LitePan 放在根路径，并常驻反向代理
 // /OpenList 到容器内 OpenList sidecar，避免来回切换 SETUP 模式。
 // /LitePan 仅做跳转：LitePan 前端仍使用绝对 /api 路径，占根路径最稳。
-const openListBasePath = "/OpenList"
+const openListBasePath = "/bridge"
 
 func openListProxyHandler() http.Handler {
 	target := "http://127.0.0.1:5244"
@@ -20,13 +20,13 @@ func openListProxyHandler() http.Handler {
 	}
 	if target == "" {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "OpenList sidecar 未启用（OPENLIST_ENABLED=false）", http.StatusServiceUnavailable)
+			http.Error(w, "桥接服务未启用", http.StatusServiceUnavailable)
 		})
 	}
 	targetURL, err := url.Parse(target)
 	if err != nil || targetURL.Scheme == "" || targetURL.Host == "" {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "OpenList 代理目标配置无效", http.StatusInternalServerError)
+			http.Error(w, "桥接服务代理目标配置无效", http.StatusInternalServerError)
 		})
 	}
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
@@ -52,7 +52,7 @@ func openListProxyHandler() http.Handler {
 		}
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
-		http.Error(w, "OpenList sidecar 暂不可用，请查看容器日志 [start.sh] 段", http.StatusBadGateway)
+		http.Error(w, "桥接服务暂不可用，请查看容器日志 [start.sh] 段", http.StatusBadGateway)
 	}
 	return proxy
 }
@@ -65,8 +65,6 @@ func combinedEntryBypass(next http.Handler) http.Handler {
 		switch {
 		case r.URL.Path == openListBasePath || strings.HasPrefix(r.URL.Path, openListBasePath+"/"):
 			proxy.ServeHTTP(w, r)
-		case r.URL.Path == "/openlist" || strings.HasPrefix(r.URL.Path, "/openlist/"):
-			redirectLitePan(w, r, openListBasePath+strings.TrimPrefix(r.URL.Path, "/openlist"))
 		case r.URL.Path == "/LitePan" || r.URL.Path == "/LitePan/":
 			redirectLitePan(w, r, "/")
 		case strings.HasPrefix(r.URL.Path, "/LitePan/"):

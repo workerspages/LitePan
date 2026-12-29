@@ -20,14 +20,14 @@ func TestCombinedEntryBypass(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com/OpenList/", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "openlist" || gotPath != "/OpenList/" || gotHost != "example.com" {
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com/bridge/", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "openlist" || gotPath != "/bridge/" || gotHost != "example.com" {
 		t.Fatalf("proxy = %d %q path=%q host=%q", rec.Code, rec.Body.String(), gotPath, gotHost)
 	}
 
 	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("PROPFIND", "https://example.com/OpenList/dav/", nil))
-	if rec.Code != http.StatusOK || gotMethod != "PROPFIND" || gotPath != "/OpenList/dav/" {
+	handler.ServeHTTP(rec, httptest.NewRequest("PROPFIND", "https://example.com/bridge/dav/", nil))
+	if rec.Code != http.StatusOK || gotMethod != "PROPFIND" || gotPath != "/bridge/dav/" {
 		t.Fatalf("webdav proxy = %d method=%q path=%q", rec.Code, gotMethod, gotPath)
 	}
 

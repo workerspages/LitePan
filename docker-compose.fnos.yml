@@ -1,6 +1,6 @@
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:litepan-openlist
+    image: ghcr.io/workerspages/litepan:all-in-one
     container_name: litepan
     environment:
       - TZ=Asia/Shanghai

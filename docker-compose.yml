@@ -1,6 +1,6 @@
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:litepan-openlist
+    image: ghcr.io/workerspages/litepan:all-in-one
     container_name: litepan
     restart: unless-stopped
     ports:
@@ -10,9 +10,9 @@ services:
       - "42069:42069/udp"
     environment:
       - TZ=Asia/Shanghai
-      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
-      # 关键：让 OpenList 的 SQLite 也存进 /app/data
-      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+      - LP_BRIDGE_ADMIN_PASSWORD=改成你的强密码
+      # 关键：让 桥接服务的 SQLite 也存进 /app/data
+      - LP_BRIDGE_DATA_DIR=/app/data/lp-bridge-data
       # 不要填 LITEPAN_DB_DRIVER / LITEPAN_DB_DSN，默认就是 SQLite
     volumes:
       - ./data:/app/data
@@ -25,17 +25,17 @@ services:
 
 
 # 精简版
-# 只用网页、OpenList、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
+# 只用网页、桥接服务、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:litepan-openlist
+    image: ghcr.io/workerspages/litepan:all-in-one
     container_name: litepan
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
       - TZ=Asia/Shanghai
-      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
-      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+      - LP_BRIDGE_ADMIN_PASSWORD=改成你的强密码
+      - LP_BRIDGE_DATA_DIR=/app/data/lp-bridge-data
     volumes:
       - ./data:/app/data

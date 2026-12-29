@@ -77,12 +77,12 @@
 
 ## ▎ 快速开始
 
-**Docker Compose 部署** · 本分支（`litepan-openlist`，LitePan + OpenList 一体化）镜像标签为 `latest`；仅 LitePan 的 `litepan` 分支镜像标签为 `litepan`，不要混用
+**Docker Compose 部署** · 本分支（`all-in-one`，LitePan + 桥接服务 一体化）镜像标签为 `latest`；仅 LitePan 的 `litepan` 分支镜像标签为 `litepan`，不要混用
 
 ```yaml
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:litepan-openlist
+    image: ghcr.io/workerspages/litepan:all-in-one
     container_name: litepan
     restart: unless-stopped
     ports:
@@ -92,8 +92,8 @@ services:
       - "42069:42069/udp"
     environment:
       - TZ=Asia/Shanghai
-      # OpenList 管理员密码（默认 openlist，务必修改）
-      - OPENLIST_ADMIN_PASSWORD=请改成强密码
+      # 桥接服务 管理员密码（默认 openlist，务必修改）
+      - LP_BRIDGE_ADMIN_PASSWORD=请改成强密码
       # 可选：外接数据库配置（默认使用内置 SQLite）
       # - LITEPAN_DB_DRIVER=mysql
       # - LITEPAN_DB_DSN=user:password@tcp(host:port)/dbname?charset=utf8mb4&parseTime=true&loc=Local
@@ -116,26 +116,26 @@ services:
 ```
 
 ## 精简版 Docker Compose 部署
-- 只用网页、OpenList、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
+- 只用网页、桥接服务、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
 ```yaml
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:litepan-openlist
+    image: ghcr.io/workerspages/litepan:all-in-one
     container_name: litepan
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
       - TZ=Asia/Shanghai
-      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
-      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+      - LP_BRIDGE_ADMIN_PASSWORD=改成你的强密码
+      - LP_BRIDGE_DATA_DIR=/app/data/lp-bridge-data
     volumes:
       - ./data:/app/data
 ```
 
 
 
-入口：`http://你的IP:8080/` 打开 LitePan（默认管理员 `admin / admin`，登录后立即改密码）；`http://你的IP:8080/OpenList` 打开内置 OpenList（`admin / OPENLIST_ADMIN_PASSWORD` 的值）；`http://你的IP:8080/LitePan` 会跳转回根路径。  
+入口：`http://你的IP:8080/` 打开 LitePan（默认管理员 `admin / admin`，登录后立即改密码）；`http://你的IP:8080/bridge` 打开内置 桥接服务（`admin / LP_BRIDGE_ADMIN_PASSWORD` 的值）；`http://你的IP:8080/LitePan` 会跳转回根路径。  
 需要 FUSE 时请确保宿主机具备 `/dev/fuse` 权限。
 
 > [!NOTE]
@@ -170,8 +170,8 @@ go run ./cmd/litepan
 1. Fork 本仓库到你自己的 GitHub 账号。
 2. Railway 新建 Project → Deploy from GitHub repo → 选择你的 fork，Railway 会用 Dockerfile 自动构建。
 3. 在 Service 的 **Variables** 中按下表添加变量（最小可用：`LITEPAN_LISTEN` + 按需选数据库）。
-4. 等待部署完成：公网地址根路径 `/` 是 LitePan，`/OpenList` 是 OpenList，`/LitePan` 跳转回 `/`。
-5. **第一时间修改管理员密码**（系统设置 → 账号安全），并把 `OPENLIST_ADMIN_PASSWORD` 也改掉。
+4. 等待部署完成：公网地址根路径 `/` 是 LitePan，`/bridge` 是 桥接服务，`/LitePan` 跳转回 `/`。
+5. **第一时间修改管理员密码**（系统设置 → 账号安全），并把 `LP_BRIDGE_ADMIN_PASSWORD` 也改掉。
 
 ### 环境变量
 
@@ -184,16 +184,16 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 | `LITEPAN_DB_DSN` | MySQL 时必填 | `user:password@tcp(host:port)/dbname?charset=utf8mb4&parseTime=true&loc=Local`；Aiven 等强制 TLS 的服务商需追加 `&tls=skip-verify`，端口按服务商控制台的填（通常不是 3306） |
 | `TZ` | 否 | 时区，默认 `Asia/Shanghai` |
 | `LITEPAN_LOG_LEVEL` | 否 | 日志级别，默认 `info` |
-| `OPENLIST_ENABLED` | 否 | 是否启动 OpenList sidecar，默认 `true`（详见下节） |
-| `OPENLIST_ADMIN_PASSWORD` | 建议填 | OpenList 管理员密码，默认 `openlist`，**务必修改** |
+| `LP_BRIDGE_ENABLED` | 否 | 是否启动 桥接服务 sidecar，默认 `true`（详见下节） |
+| `LP_BRIDGE_ADMIN_PASSWORD` | 建议填 | 桥接服务 管理员密码，默认弱密码，**务必修改** |
 
-**外接数据库**：本仓库在原版基础上增加了 MySQL 支持，专为无持久化存储的 PaaS 平台准备。填好 `LITEPAN_DB_DRIVER` + `LITEPAN_DB_DSN` 后程序自动建表，无需挂载 Volume；OpenList sidecar 会自动复用同一个 MySQL（表名前缀 `openlist_`）。
+**外接数据库**：本仓库在原版基础上增加了 MySQL 支持，专为无持久化存储的 PaaS 平台准备。填好 `LITEPAN_DB_DRIVER` + `LITEPAN_DB_DSN` 后程序自动建表，无需挂载 Volume；桥接服务 sidecar 会自动复用同一个 MySQL（表名前缀 `桥接服务表`）。
 
 另外注意：
 
 - 若使用内置 SQLite：给 Service 添加一个 **Volume**，挂载路径填 `/app/data`，否则重新部署后数据丢失。
 - PaaS 不提供 `privileged` / `/dev/fuse`，FUSE 本地挂载不可用（不影响启动，WebDAV 与 STRM 功能正常）。
-- 部署日志里搜 `[start.sh]` 可确认桥接服务 sidecar 是否正常启动；长时间没出现 `桥接服务 sidecar 就绪` 时，它后面会直接打印 OpenList 的报错。
+- 部署日志里搜 `[start.sh]` 可确认桥接服务 sidecar 是否正常启动；长时间没出现 `桥接服务 sidecar 就绪` 时，它后面会直接打印 桥接服务 的报错。
 
 
 ### 分支说明
@@ -201,7 +201,7 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 | 分支 | 内容 | 镜像标签 |
 |---|---|---|
 | `litepan` | 仅 LitePan，含外接 MySQL 支持 | `ghcr.io/workerspages/litepan:litepan` |
-| `litepan-openlist`（本分支，默认分支） | LitePan + 内置 OpenList sidecar，根路径打开 LitePan、`/OpenList` 打开 OpenList | `ghcr.io/workerspages/litepan:latest` |
+| `all-in-one`（本分支，默认分支） | LitePan + 内置 桥接服务 sidecar，根路径打开 LitePan、`/bridge` 打开 桥接服务 | `ghcr.io/workerspages/litepan:latest` |
 
 同步上游时不要直接点 GitHub 的 “Sync fork” 覆盖：本仓库深度定制了数据库层（MySQL 支持）和监听端口，冲突时必须保留 `internal/store/`、`internal/config/` 中的 MySQL 逻辑，再吸收上游新功能。
 
@@ -212,9 +212,9 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 - MySQL 连接失败：核对 DSN 的 host/port（云数据库通常不是 3306）；强制 TLS 的服务商在 DSN 末尾追加 `&tls=skip-verify`。
 - 管理 API 返回 403：多为默认管理员密码未修改，先改密码再重试。
 
-## ▎ OpenList 一体化（单容器同时跑 LitePan + OpenList）
+## ▎ 桥接服务 一体化（单容器同时跑 LitePan + 桥接服务）
 
-本镜像内置 OpenList 官方二进制，以 sidecar 方式与 LitePan 跑在同一容器里：**部署一次，同时拥有 LitePan 和 OpenList**，无需再来回改变量、重启切换模式。
+本镜像内置 桥接服务 官方二进制，以 sidecar 方式与 LitePan 跑在同一容器里：**部署一次，同时拥有 LitePan 和 桥接服务**，无需再来回改变量、重启切换模式。
 
 ### 入口
 
@@ -222,46 +222,46 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 |---|---|
 | `https://你的域名/` | LitePan（占根路径） |
 | `https://你的域名/LitePan` | 跳转到 `/`（LitePan 前端使用绝对 `/api` 路径，不做完整子路径挂载） |
-| `https://你的域名/OpenList` | OpenList 管理界面（常驻入口） |
+| `https://你的域名/bridge` | 桥接服务 管理界面（常驻入口） |
 
 ### 工作原理
 
-- OpenList sidecar 只监听容器内 `127.0.0.1:5244` 的 `/OpenList` 子路径（`site_url` 路径），LitePan 把公网 `/OpenList/*` 反向代理过去；5244 端口本身不对外暴露。
-- OpenList 的数据库默认复用 LitePan 的 MySQL（表名前缀 `openlist_`），网盘配置重部署不丢失。
-- LitePan 里已有的 OpenList 账号填 `127.0.0.1:5244` 不用改：驱动会自动补 `http://` 和 `/OpenList` 路径。外部 OpenList 地址不受影响。
-- 注意：`/OpenList` 是公开入口，会削弱 sidecar 的隐身效果并扩大暴露面；务必把 `OPENLIST_ADMIN_PASSWORD` 改成强密码，并同样修改 LitePan 管理员密码。
+- 桥接服务 sidecar 只监听容器内 `127.0.0.1:5244` 的 `/bridge` 子路径（`site_url` 路径），LitePan 把公网 `/bridge/*` 反向代理过去；5244 端口本身不对外暴露。
+- 桥接服务 的数据库默认复用 LitePan 的 MySQL（表名前缀 `桥接服务表`），网盘配置重部署不丢失。
+- LitePan 里已有的 桥接服务 账号填 `127.0.0.1:5244` 不用改：驱动会自动补 `http://` 和 `/bridge` 路径。外部 桥接服务 地址不受影响。
+- 注意：`/bridge` 是公开入口，会削弱 sidecar 的隐身效果并扩大暴露面；务必把 `LP_BRIDGE_ADMIN_PASSWORD` 改成强密码，并同样修改 LitePan 管理员密码。
 
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `OPENLIST_ENABLED` | `true` | 是否启动 OpenList sidecar；设 `false` 时 `/OpenList` 返回 503 |
-| `OPENLIST_PORT` | `5244` | sidecar 监听端口（仅 127.0.0.1） |
-| `OPENLIST_ADMIN_PASSWORD` | `openlist` | OpenList 管理员密码：首次启动据此创建 `admin`，之后每次启动同步，**务必修改**（不改则公开入口等于默认密码） |
-| `OPENLIST_DB_DSN` | （空） | 为空时自动复用 LitePan 的 MySQL；无 MySQL 时用容器内 sqlite（重部署后网盘配置丢失） |
-| `OPENLIST_DATA_DIR` | `/app/lp-bridge-data` | OpenList 数据目录 |
-| `OPENLIST_SETUP_MODE` | `false` | 救援兼容：设 `true` 时只启动 OpenList 并监听 `$PORT` 根路径。日常配置不用它，不要来回切换 |
+| `LP_BRIDGE_ENABLED` | `true` | 是否启动 桥接服务 sidecar；设 `false` 时 `/bridge` 返回 503 |
+| `LP_BRIDGE_PORT` | `5244` | sidecar 监听端口（仅 127.0.0.1） |
+| `LP_BRIDGE_ADMIN_PASSWORD` | `openlist` | 桥接服务 管理员密码：首次启动据此创建 `admin`，之后每次启动同步，**务必修改**（不改则公开入口等于默认密码） |
+| `LP_BRIDGE_DB_DSN` | （空） | 为空时自动复用 LitePan 的 MySQL；无 MySQL 时用容器内 sqlite（重部署后网盘配置丢失） |
+| `LP_BRIDGE_DATA_DIR` | `/app/lp-bridge-data` | 桥接服务 数据目录 |
+| `LP_BRIDGE_SETUP_MODE` | `false` | 救援兼容：设 `true` 时只启动 桥接服务 并监听 `$PORT` 根路径。日常配置不用它，不要来回切换 |
 
 ### 首次使用流程
 
-1. 配好变量并部署：Railway 填 `LITEPAN_LISTEN=:${{PORT}}`；推荐同时配 `LITEPAN_DB_DRIVER=mysql` + `LITEPAN_DB_DSN`（强制 TLS 的服务商在 DSN 末尾加 `&tls=skip-verify`），并改掉 `OPENLIST_ADMIN_PASSWORD`。
+1. 配好变量并部署：Railway 填 `LITEPAN_LISTEN=:${{PORT}}`；推荐同时配 `LITEPAN_DB_DRIVER=mysql` + `LITEPAN_DB_DSN`（强制 TLS 的服务商在 DSN 末尾加 `&tls=skip-verify`），并改掉 `LP_BRIDGE_ADMIN_PASSWORD`。
 2. 打开 `https://你的域名/`，用 `admin / admin` 登录 LitePan，立即修改管理员密码。
-3. 打开 `https://你的域名/OpenList`，用 `admin / OPENLIST_ADMIN_PASSWORD` 的值登录，在「存储」里添加网盘。
-4. 回 LitePan 添加账号 → OpenList：服务器填 `127.0.0.1:5244`（已有账号保持原样即可），填 OpenList 的账号密码。
+3. 打开 `https://你的域名/bridge`，用 `admin / LP_BRIDGE_ADMIN_PASSWORD` 的值登录，在「存储」里添加网盘。
+4. 回 LitePan 添加账号 → 桥接服务：服务器填 `127.0.0.1:5244`（已有账号保持原样即可），填 桥接服务 的账号密码。
 
 ### 排查
 
-- `/OpenList` 返回 502：sidecar 未就绪。部署日志里找 `[start.sh]`，长时间没出现 `桥接服务 sidecar 就绪` 时，它后面会打印 OpenList 日志尾部，真实错误都在那。
-- `/OpenList` 返回 503：`OPENLIST_ENABLED=false`，改回 `true` 并重部署。
-- `/OpenList` 打开是 LitePan 页面：部署的不是 `latest` 一体化镜像，或旧镜像未更新；确认镜像标签并重新部署拉取最新镜像。
-- LitePan 里 OpenList 账号连不上：服务器填 `127.0.0.1:5244` 即可，不要填公网域名；核对 OpenList 账号密码与 `OPENLIST_ADMIN_PASSWORD` 是否一致（密码每次启动按变量同步）。
-- `OPENLIST_DB_DSN` 如果误填（比如只填了用户名）：脚本会告警并忽略，自动改用 LitePan 的 MySQL。
-- 重部署后 OpenList 网盘配置丢失：没配 MySQL 且未挂 Volume，sidecar 在用容器内 sqlite。
+- `/bridge` 返回 502：sidecar 未就绪。部署日志里找 `[start.sh]`，长时间没出现 `桥接服务 sidecar 就绪` 时，它后面会打印 桥接服务 日志尾部，真实错误都在那。
+- `/bridge` 返回 503：`LP_BRIDGE_ENABLED=false`，改回 `true` 并重部署。
+- `/bridge` 打开是 LitePan 页面：部署的不是 `latest` 一体化镜像，或旧镜像未更新；确认镜像标签并重新部署拉取最新镜像。
+- LitePan 里 桥接服务 账号连不上：服务器填 `127.0.0.1:5244` 即可，不要填公网域名；核对 桥接服务 账号密码与 `LP_BRIDGE_ADMIN_PASSWORD` 是否一致（密码每次启动按变量同步）。
+- `LP_BRIDGE_DB_DSN` 如果误填（比如只填了用户名）：脚本会告警并忽略，自动改用 LitePan 的 MySQL。
+- 重部署后 桥接服务 网盘配置丢失：没配 MySQL 且未挂 Volume，sidecar 在用容器内 sqlite。
 
 ### 说明
 
-- OpenList 版本由 Docker 构建参数 `OPENLIST_VERSION` 控制（默认 `latest`，重建镜像即更新；也可 pin 如 `v4.2.10`，手动构建时在 workflow 输入框填写）。
-- OpenList 是 AGPL-3.0 协议，本镜像仅打包其官方二进制用于个人部署；公开发布镜像请自行评估协议义务。
+- 桥接服务 版本由 Docker 构建参数 `LP_BRIDGE_VERSION` 控制（默认 `latest`，重建镜像即更新；也可 pin 如 `v4.2.10`，手动构建时在 workflow 输入框填写）。
+- 桥接服务 是 AGPL-3.0 协议，本镜像仅打包其官方二进制用于个人部署；公开发布镜像请自行评估协议义务。
 
 
 

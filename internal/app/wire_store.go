@@ -72,7 +72,7 @@ func openStore(ctx context.Context, cfg config.Config, logs *logx.Manager) (*sto
 		_ = db.Close()
 		return nil, fmt.Errorf("seed sidecar openlist account: %w", err)
 	} else if seeded {
-		logs.Root().Info("已自动添加内置 OpenList 账号")
+		logs.Root().Info("已自动添加内置桥接服务账号")
 	}
 	settingsSvc.SetLogger(logs.For(logx.ModuleConfig))
 	logs.SetLevel(settingsSvc.String(settings.KeyLogLevel))
