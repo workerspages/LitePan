@@ -10,7 +10,7 @@ type StrmDirCacheEntry struct {
 	AccountID   int64  `gorm:"primaryKey"`
 	DirID       string `gorm:"primaryKey;size:191"`
 	DirPath     string
-	AncestorIDs []string `gorm:"column:ancestor_ids;type:text;not null;default:'[]';serializer:json"`
+	AncestorIDs []string `gorm:"column:ancestor_ids;type:text;not null;serializer:json"`
 	LastSeenAt  time.Time
 }
 
