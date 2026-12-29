@@ -28,10 +28,10 @@ type strmRunModel struct {
 	Source     string `gorm:"not null"`
 	Mode       string `gorm:"not null"`
 	ScanMode   string `gorm:"not null"`
-	Status     string `gorm:"not null;default:running"`
+	Status     string `gorm:"type:varchar(32);not null;default:running"`
 	StartedAt  string `gorm:"not null"`
-	FinishedAt string `gorm:"not null;default:''"`
-	Reason     string `gorm:"not null;default:''"`
+	FinishedAt string `gorm:"type:varchar(191);not null;default:''"`
+	Reason     string `gorm:"type:varchar(191);not null;default:''"`
 	Scanned    int64  `gorm:"not null;default:0"`
 }
 
