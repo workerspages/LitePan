@@ -65,6 +65,8 @@ func combinedEntryBypass(next http.Handler) http.Handler {
 		switch {
 		case r.URL.Path == openListBasePath || strings.HasPrefix(r.URL.Path, openListBasePath+"/"):
 			proxy.ServeHTTP(w, r)
+		case r.URL.Path == "/openlist" || strings.HasPrefix(r.URL.Path, "/openlist/"):
+			redirectLitePan(w, r, openListBasePath+strings.TrimPrefix(r.URL.Path, "/openlist"))
 		case r.URL.Path == "/LitePan" || r.URL.Path == "/LitePan/":
 			redirectLitePan(w, r, "/")
 		case strings.HasPrefix(r.URL.Path, "/LitePan/"):
