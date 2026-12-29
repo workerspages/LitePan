@@ -40,7 +40,7 @@ func (strmRunModel) TableName() string { return "strm_runs" }
 type strmRunEntryModel struct {
 	ID           int64  `gorm:"primaryKey;autoIncrement"`
 	RunID        int64  `gorm:"not null;index:idx_strm_run_entries_action,priority:1;index:idx_strm_run_entries_run,priority:1"`
-	Action       string `gorm:"not null;index:idx_strm_run_entries_action,priority:2"`
+	Action       string `gorm:"type:varchar(64);not null;index:idx_strm_run_entries_action,priority:2"`
 	Kind         string `gorm:"not null"`
 	Path         string `gorm:"not null"`
 	PreviousPath string `gorm:"not null"`
