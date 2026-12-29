@@ -115,6 +115,26 @@ services:
     # 注意：也可以在程序内「目录整理 → TMDB 设置」填写反代主域名（自动补 /3 与 /t/p），与 hosts 二选一即可
 ```
 
+## 精简版
+- 只用网页、OpenList、STRM、WebDAV、跨盘转移：这三项都可以删掉，更安全，功能不受影响。
+```yaml
+services:
+  litepan:
+    image: ghcr.io/workerspages/litepan:litepan-openlist
+    container_name: litepan
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - OPENLIST_ADMIN_PASSWORD=改成你的强密码
+      - OPENLIST_DATA_DIR=/app/data/lp-bridge-data
+    volumes:
+      - ./data:/app/data
+```
+
+
+
 入口：`http://你的IP:8080/` 打开 LitePan（默认管理员 `admin / admin`，登录后立即改密码）；`http://你的IP:8080/OpenList` 打开内置 OpenList（`admin / OPENLIST_ADMIN_PASSWORD` 的值）；`http://你的IP:8080/LitePan` 会跳转回根路径。  
 需要 FUSE 时请确保宿主机具备 `/dev/fuse` 权限。
 
