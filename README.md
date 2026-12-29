@@ -82,7 +82,7 @@
 ```yaml
 services:
   litepan:
-    image: ghcr.io/workerspages/litepan:latest
+    image: ghcr.io/workerspages/litepan:litepan-openlist
     container_name: litepan
     restart: unless-stopped
     ports:
