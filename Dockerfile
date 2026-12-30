@@ -35,6 +35,22 @@ COPY --from=web /src/internal/api/web /src/internal/api/web
 RUN go build -tags "${BUILD_TAGS}" -trimpath -ldflags="-s -w" -o /out/litepan ./cmd/litepan
 
 
+
+# ---- 内置插件：构建 .lpp 包，启动时自动安装（无持久卷也不丢）----
+FROM build AS plugins
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=web /src/web/node_modules /src/web/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends python3 curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN bash scripts/build-live-sources-lpp.sh \
+    && bash scripts/build-vod-sources-lpp.sh \
+    && bash scripts/build-playback-diagnosis-lpp.sh \
+    && bash scripts/build-subtitle-search-lpp.sh \
+    && ls -lh dist/
+
 # ---- 桥接服务二进制（sidecar）：与 LitePan 跑在同一容器，单部署即得全部 ----
 FROM ${DEBIAN_IMAGE} AS bridge
 ARG BRIDGE_VERSION
@@ -72,6 +88,7 @@ RUN mkdir -p /app/data/log /app/strm /app/mounts /app/lp-bridge-data
 
 COPY --from=build /out/litepan /app/litepan
 COPY --from=bridge /opt/bridge/openlist /app/lp-bridge
+COPY --from=plugins /src/dist/*.lpp /app/bundled-plugins/
 COPY docker/start.sh /app/start.sh
 RUN chmod +x /app/start.sh /app/lp-bridge
 
