@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       bridge_version:
-        description: 'BRIDGE 版本（默认 latest，也可填 v4.1.6 这类具体版本号）'
+        description: '桥接服务版本（默认 latest，也可填 v4.1.6 这类具体版本号）'
         required: false
         default: 'latest'
 
