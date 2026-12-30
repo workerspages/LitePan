@@ -81,3 +81,4 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             BRIDGE_VERSION=${{ inputs.bridge_version || 'latest' }}
+            GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
