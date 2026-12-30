@@ -32,3 +32,11 @@ func loadSecret(ctx context.Context, cfg config.Config, st *store.Store) ([]byte
 	}
 	return secret, nil
 }
+
+// bundledPluginsDir 返回镜像内置插件包目录，可用环境变量覆盖或设为空禁用。
+func bundledPluginsDir() string {
+	if v, ok := os.LookupEnv("LITEPAN_BUNDLED_PLUGINS_DIR"); ok {
+		return strings.TrimSpace(v)
+	}
+	return "/app/bundled-plugins"
+}

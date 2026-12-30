@@ -45,6 +45,9 @@ func wireCore(ctx context.Context, cfg config.Config, logs *logx.Manager, st *st
 	if err != nil {
 		return nil, err
 	}
+	if n := plugins.InstallBundled(bundledPluginsDir()); n > 0 {
+		logs.Root().Info("已自动安装内置插件", "count", n)
+	}
 	mgr.SetFactories(driver.Factories{virtualmedia.DriverName: func() driver.Driver { return virtualmedia.New(plugins) }})
 	authSvc := auth.NewService(auth.Options{
 		Accounts:   st.store.Accounts,
