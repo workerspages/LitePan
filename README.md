@@ -177,6 +177,19 @@ Railway 等 PaaS 平台会在运行时注入 `PORT` 环境变量，并按该端�
 - MySQL 连接失败：核对 DSN 的 host/port（云数据库通常不是 3306）；强制 TLS 的服务商在 DSN 末尾追加 `&tls=skip-verify`。
 - 管理 API 返回 403：多为默认管理员密码未修改，先改密码再重试。
 
+## ▎ 内置插件更新
+
+镜像内置了作者发布的全部官方插件（`.lpp` 包），容器启动时自动安装，无持久卷重启也不丢。插件包不放在仓库目录里，而是存在本仓库的 Release 中：构建镜像时自动下载最新 `plugins-*` Release 的全部 `.lpp` 并校验 SHA256。
+
+作者发布新版插件后，更新步骤：
+
+1. 从作者网盘下载新版 `.lpp` 文件。
+2. 打开本仓库 **Releases → Draft a new release**，Tag 填递增版本号（如 `plugins-v1.1`），把新版 `.lpp` 拖进附件区，点 **Publish release**。
+3. 打开 **Actions** 页，对每个分支的构建工作流点 **Run workflow** 重新构建镜像。
+4. 部署平台拉取新镜像并重启，日志出现「已自动安装内置插件」即更新成功。
+
+注意：GitHub 网页上传单文件上限 25 MB，大插件包无法直接传进仓库目录，所以必须走 Release。旧的 `plugins-*` Release 可以保留，构建只取最新一个。
+
 ## ▎ 支持
 
 <table>
