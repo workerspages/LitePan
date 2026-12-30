@@ -81,3 +81,4 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             OPENLIST_VERSION=${{ inputs.openlist_version || 'latest' }}
+            GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
