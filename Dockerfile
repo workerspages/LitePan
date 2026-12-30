@@ -37,11 +37,12 @@ RUN go build -tags "${BUILD_TAGS}" -trimpath -ldflags="-s -w" -o /out/litepan ./
 # 更新插件只需发布新的 plugins-vX.Y Release 并重新构建，无需改代码。
 FROM ${DEBIAN_IMAGE} AS plugins
 COPY docker/fetch-plugins.py /fetch-plugins.py
+ARG GITHUB_TOKEN=""
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /dist \
-    && python3 /fetch-plugins.py \
+    && GITHUB_TOKEN="$GITHUB_TOKEN" python3 /fetch-plugins.py \
     && ls -lh /dist
 
 
