@@ -32,3 +32,8 @@ web/*.tsbuildinfo
 *.md
 docs
 
+
+# 官方插件源码不进入镜像构建上下文（内置插件包从 Release 下载）
+plugins
+scripts/build-*-lpp.sh
+web/vite.*-ui.config.ts
